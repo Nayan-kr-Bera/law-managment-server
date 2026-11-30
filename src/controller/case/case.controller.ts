@@ -410,6 +410,7 @@ const caseController = {
         dateFilter,
       } = req.query;
       const includeDocuments = String(req.query.includeDocuments ?? "false") === "true";
+      const includeTableDetails = String(req.query.includeTableDetails ?? "false") === "true";
 
       if (!tenantId) {
         return next(CustomErrorHandler.badRequest("Tenant context is missing"));
@@ -803,6 +804,26 @@ const caseController = {
                 name: true,
               },
             },
+            ...(includeTableDetails
+              ? {
+                  policeStation: {
+                    columns: { id: true, name: true },
+                  },
+                  underSection: {
+                    columns: { id: true, actName: true, section: true },
+                  },
+                  linkedCases: {
+                    with: {
+                      linkedCase: {
+                        columns: { id: true, caseNumber: true, title: true },
+                      },
+                    },
+                  },
+                  hearings: {
+                    columns: { hearingDate: true },
+                  },
+                }
+              : {}),
             court: {
               columns: {
                 id: true,
