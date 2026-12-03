@@ -368,6 +368,40 @@ export const adminBareActController = {
       return next(error);
     }
   },
+
+  async startBulkIngestAll(req: Request, res: Response, next: NextFunction) {
+    try {
+      const adminUserId = req.adminUser?.userId || req.user?.userId;
+      const status = await indiaCodeService.startBulkIngestAll(adminUserId);
+      return res
+        .status(202)
+        .json(ResponseHandler(202, "Bulk ingestion started", status));
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  async getBulkIngestStatus(_req: Request, res: Response, next: NextFunction) {
+    try {
+      const status = indiaCodeService.getBulkIngestStatus();
+      return res
+        .status(200)
+        .json(ResponseHandler(200, "Bulk ingestion status fetched", status));
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  async cancelBulkIngest(_req: Request, res: Response, next: NextFunction) {
+    try {
+      const status = indiaCodeService.cancelBulkIngest();
+      return res
+        .status(200)
+        .json(ResponseHandler(200, "Bulk ingestion cancellation requested", status));
+    } catch (error) {
+      return next(error);
+    }
+  },
 };
 
 export default adminBareActController;

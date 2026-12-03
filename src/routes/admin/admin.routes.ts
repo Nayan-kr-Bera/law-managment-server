@@ -106,10 +106,13 @@ router.get("/audit-logs", adminAuth, adminPermissionGuard("admin.audit.read"), a
 /* =========================================================================
    BARE ACTS & LEGISLATION REPOSITORY (ADMIN CURATION & SEEDING)
    ========================================================================= */
-// IndiaCode Live Integration (Search, Preview, 1-Click DB Import)
+// IndiaCode Live Integration (Search, Preview, 1-Click DB Import & Bulk All-Acts Sync)
 router.get("/bare-acts/indiacode/search", adminBareActController.searchIndiaCode);
 router.get("/bare-acts/indiacode/preview/:actSlug", adminBareActController.previewIndiaCodeAct);
 router.post("/bare-acts/indiacode/import", adminAuth, adminPermissionGuard("admin.bare_acts.manage"), adminBareActController.importFromIndiaCode);
+router.post("/bare-acts/indiacode/import-all", adminAuth, adminPermissionGuard("admin.bare_acts.manage"), adminBareActController.startBulkIngestAll);
+router.get("/bare-acts/indiacode/import-all/status", adminAuth, adminPermissionGuard("admin.bare_acts.read"), adminBareActController.getBulkIngestStatus);
+router.post("/bare-acts/indiacode/import-all/cancel", adminAuth, adminPermissionGuard("admin.bare_acts.manage"), adminBareActController.cancelBulkIngest);
 
 router.get("/bare-acts", adminAuth, adminPermissionGuard("admin.bare_acts.read"), adminBareActController.getActs);
 router.get("/bare-acts/meta/slugs", adminAuth, adminPermissionGuard("admin.bare_acts.read"), adminBareActController.getActSlugs);

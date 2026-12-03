@@ -1,4 +1,4 @@
-import { and, count, eq, ilike, or } from "drizzle-orm";
+import { and, count, eq, ilike, inArray, or } from "drizzle-orm";
 import slugify from "slugify";
 import db from "../db/index.js";
 import {
@@ -151,23 +151,55 @@ export interface ILiveParsedAct {
   }>;
 }
 
+export interface IBulkIngestStatus {
+  status: "idle" | "running" | "completed" | "cancelled" | "failed";
+  total: number;
+  processed: number;
+  imported: number;
+  skipped: number;
+  failed: number;
+  currentActTitle: string | null;
+  currentActSlug: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  errors: Array<{ slug: string; title: string; error: string }>;
+}
+
 class IndiaCodeService {
   private static centralActsCache: { timestamp: number; acts: ICentralActIndexItem[] } | null = null;
   private static parsedActDetailsCache = new Map<string, { timestamp: number; data: ILiveParsedAct }>();
   private static externalApiDisabled: boolean =
     INDIA_CODE_BASE_URL.includes("indiacode.ecourtsindia.com") ||
     process.env.DISABLE_EXTERNAL_INDIACODE === "true";
+  private static bulkIngestStatus: IBulkIngestStatus = {
+    status: "idle",
+    total: 0,
+    processed: 0,
+    imported: 0,
+    skipped: 0,
+    failed: 0,
+    currentActTitle: null,
+    currentActSlug: null,
+    startedAt: null,
+    finishedAt: null,
+    errors: [],
+  };
+  private static bulkIngestCancelRequested = false;
 
   public static readonly SLUG_ALIASES: Record<string, string> = {
     "prevention-of-corruption-act-1988": "pc-act",
     "prevention-of-corruption-act": "pc-act",
     "prevention-of-corruption": "pc-act",
-    "specific-relief-act-1963": "specific-relief-act",
-    "limitation-act-1963": "limitation-act",
-    "sarfaesi-act-2002": "securitisation-reconstruction-financial-assets-enforcement-security-interest-act",
-    "sarfaesi-act": "securitisation-reconstruction-financial-assets-enforcement-security-interest-act",
-    "sarfaesi": "securitisation-reconstruction-financial-assets-enforcement-security-interest-act",
-    "recovery-of-debts-due-to-banks-act": "recovery-debts-bankruptcy-act-1993",
+    "specific-relief-act": "the-specific-relief-act-1963",
+    "specific-relief-act-1963": "the-specific-relief-act-1963",
+    "limitation-act": "the-limitation-act-1963",
+    "limitation-act-1963": "the-limitation-act-1963",
+    "securitisation-reconstruction-financial-assets-enforcement-security-interest-act": "the-securitisation-and-reconstruction-of-financial-assets-and-enforcement-of-security-interest-act-2002",
+    "sarfaesi-act-2002": "the-securitisation-and-reconstruction-of-financial-assets-and-enforcement-of-security-interest-act-2002",
+    "sarfaesi-act": "the-securitisation-and-reconstruction-of-financial-assets-and-enforcement-of-security-interest-act-2002",
+    "sarfaesi": "the-securitisation-and-reconstruction-of-financial-assets-and-enforcement-of-security-interest-act-2002",
+    "recovery-debts-bankruptcy-act-1993": "the-recovery-of-debts-and-bankruptcy-act-1993",
+    "recovery-of-debts-due-to-banks-act": "the-recovery-of-debts-and-bankruptcy-act-1993",
     "transfer-of-property-act-1882": "tp-act",
     "transfer-of-property-act": "tp-act",
     "transfer-of-property": "tp-act",
@@ -213,7 +245,43 @@ class IndiaCodeService {
     "the-consumer-protection-act-2019": "the-consumer-protection-act-2019",
     "the-consumer-protection-act": "the-consumer-protection-act-2019",
     "cpa": "the-consumer-protection-act-2019",
+    "limited-liability-partnership-act-2008": "the-limited-liability-partnership-act-2008",
+    "indian-partnership-act-1932": "the-indian-partnership-act-1932",
+    "competition-act-2002": "the-competition-act-2002",
+    "arbitration-conciliation-act-1996": "the-arbitration-and-conciliation-act-1996",
+    "commercial-courts-act-2015": "the-commercial-courts-act-2015",
+    "indian-contract-act-1872": "the-indian-contract-act-1872",
   };
+
+  private getAliasCandidates(slug: string): string[] {
+    const clean = (slug || "").toLowerCase().trim();
+    if (!clean) return [];
+    const set = new Set<string>([clean]);
+
+    const mapped = IndiaCodeService.SLUG_ALIASES[clean];
+    if (mapped) set.add(mapped.toLowerCase());
+
+    for (const [alias, target] of Object.entries(IndiaCodeService.SLUG_ALIASES)) {
+      const aLow = alias.toLowerCase();
+      const tLow = target.toLowerCase();
+      if (tLow === clean || (mapped && tLow === mapped.toLowerCase())) {
+        set.add(aLow);
+      }
+      if (aLow === clean) {
+        set.add(tLow);
+      }
+    }
+
+    for (const entry of Array.from(set)) {
+      if (entry.startsWith("the-")) {
+        set.add(entry.slice(4));
+      } else {
+        set.add(`the-${entry}`);
+      }
+    }
+
+    return Array.from(set);
+  }
 
   public async fetchLiveCentralActs(): Promise<ICentralActIndexItem[]> {
     const CACHE_TTL_MS = 3 * 60 * 60 * 1000;
@@ -312,13 +380,15 @@ class IndiaCodeService {
     }
 
     const liveActs = await this.fetchLiveCentralActs();
+    const candidates = this.getAliasCandidates(clean);
     let matched = liveActs.find((a) => {
       const s = a.slug.toLowerCase();
       const h = a.href.toLowerCase();
-      return (
-        s === clean ||
-        h.endsWith(`/${clean}`) ||
-        (a.aliases && a.aliases.some((al) => al.toLowerCase() === clean))
+      return candidates.some(
+        (cand) =>
+          s === cand ||
+          h.endsWith(`/${cand}`) ||
+          (a.aliases && a.aliases.some((al) => al.toLowerCase() === cand))
       );
     });
 
@@ -377,7 +447,7 @@ class IndiaCodeService {
     if (!matched) {
       matched = liveActs.find((a) => {
         const s = a.slug.toLowerCase();
-        return s.startsWith(clean) || clean.startsWith(s);
+        return s.startsWith(clean) || s.startsWith(`the-${clean}-`) || clean.startsWith(s);
       });
     }
 
@@ -777,35 +847,39 @@ class IndiaCodeService {
     const limit = Math.min(50, Math.max(1, Number(options?.limit) || 15));
     const offset = Math.max(0, Number(options?.offset) || 0);
 
-    try {
-      const params = new URLSearchParams({
-        q: cleanQuery,
-        limit: String(limit),
-        offset: String(offset),
-        kind: options?.kind || "section,rule,act",
-      });
-      const url = `${INDIA_CODE_BASE_URL}/search?${params.toString()}`;
-      const response = await fetch(url, { signal: AbortSignal.timeout(3000) });
-      if (response.ok) {
-        const data = (await response.json()) as {
-          total: number;
-          count: number;
-          limit: number;
-          offset: number;
-          next: string | null;
-          results: IIndiaCodeSearchProvisionHit[];
-        };
-        return {
-          total: Number(data.total) || 0,
-          count: data.results?.length || 0,
-          limit,
-          offset,
-          next: data.next || null,
-          results: data.results || [],
-        };
+    if (!IndiaCodeService.externalApiDisabled) {
+      try {
+        const params = new URLSearchParams({
+          q: cleanQuery,
+          limit: String(limit),
+          offset: String(offset),
+          kind: options?.kind || "section,rule,act",
+        });
+        const url = `${INDIA_CODE_BASE_URL}/search?${params.toString()}`;
+        const response = await fetch(url, { signal: AbortSignal.timeout(3000) });
+        if (response.ok) {
+          const data = (await response.json()) as {
+            total: number;
+            count: number;
+            limit: number;
+            offset: number;
+            next: string | null;
+            results: IIndiaCodeSearchProvisionHit[];
+          };
+          return {
+            total: Number(data.total) || 0,
+            count: data.results?.length || 0,
+            limit,
+            offset,
+            next: data.next || null,
+            results: data.results || [],
+          };
+        } else if (response.status === 410 || response.status === 404) {
+          IndiaCodeService.externalApiDisabled = true;
+        }
+      } catch {
+        // Fall through to database
       }
-    } catch {
-      // Fall through to database
     }
 
     const matchingDbSections = await db.query.bareActSections.findMany({
@@ -882,7 +956,7 @@ class IndiaCodeService {
 
       let actId = existing?.id;
       if (!existing) {
-        const category = this.deduceCategory(act.short_title, act.long_title);
+        const category = this.deduceCategory(act.short_title, act.long_title, act.id);
         const shortCode = this.deriveShortCode(act.short_title, act.id);
         const [inserted] = await db
           .insert(bareActs)
@@ -991,22 +1065,28 @@ class IndiaCodeService {
 
     console.log(`[IndiaCodeService] 📖 getActOverview requested for: "${actSlug}" (resolved: "${cleanSlug}")`);
 
-    try {
-      const url = `${INDIA_CODE_BASE_URL}/acts/${cleanSlug}`;
-      const response = await fetch(url, { signal: AbortSignal.timeout(3000) });
-      if (response.ok) {
-        console.log(`[IndiaCodeService] ✅ External API returned overview for '${cleanSlug}'.`);
-        return (await response.json()) as IIndiaCodeActOverview;
-      } else {
-        console.log(`[IndiaCodeService] ℹ️ External API returned HTTP ${response.status} (${response.statusText}). Checking PostgreSQL database...`);
+    if (!IndiaCodeService.externalApiDisabled) {
+      try {
+        const url = `${INDIA_CODE_BASE_URL}/acts/${cleanSlug}`;
+        const response = await fetch(url, { signal: AbortSignal.timeout(3000) });
+        if (response.ok) {
+          console.log(`[IndiaCodeService] ✅ External API returned overview for '${cleanSlug}'.`);
+          return (await response.json()) as IIndiaCodeActOverview;
+        } else {
+          console.log(`[IndiaCodeService] ℹ️ External API returned HTTP ${response.status} (${response.statusText}). Checking PostgreSQL database...`);
+          if (response.status === 410 || response.status === 404) {
+            IndiaCodeService.externalApiDisabled = true;
+          }
+        }
+      } catch {
+        IndiaCodeService.externalApiDisabled = true;
       }
-    } catch {
-      // External API unavailable / withdrawn -> proceed to database query
     }
 
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanSlug);
+    const slugCandidates = isUuid ? [] : this.getAliasCandidates(cleanSlug);
     const dbAct = await db.query.bareActs.findFirst({
-      where: isUuid ? eq(bareActs.id, cleanSlug) : eq(bareActs.slug, cleanSlug),
+      where: isUuid ? eq(bareActs.id, cleanSlug) : inArray(bareActs.slug, slugCandidates),
       with: {
         sections: {
           orderBy: (sec, { asc }) => [asc(sec.orderIndex), asc(sec.sectionNumeric)],
@@ -1097,56 +1177,61 @@ class IndiaCodeService {
     const cleanNumber = sectionNumber.trim();
     console.log(`[IndiaCodeService] 📄 getSection requested: Act="${actSlug}", Provision="${cleanNumber}"`);
 
-    try {
-      let url = `${INDIA_CODE_BASE_URL}/${cleanSlug}/section/${encodeURIComponent(cleanNumber)}`;
-      if (cleanSlug === "cpc" && /order/i.test(cleanNumber)) {
-        const orderRuleMatch = cleanNumber.match(/order[-_\s/]*(\d+|[a-z]+)(?:[-_\s/]*rule[-_\s/]*(\d+))?/i);
-        if (orderRuleMatch) {
-          const ord = orderRuleMatch[1];
-          const rl = orderRuleMatch[2];
-          url = rl
-            ? `${INDIA_CODE_BASE_URL}/cpc/order/${ord}/rule/${rl}`
-            : `${INDIA_CODE_BASE_URL}/cpc/order/${ord}`;
+    if (!IndiaCodeService.externalApiDisabled) {
+      try {
+        let url = `${INDIA_CODE_BASE_URL}/${cleanSlug}/section/${encodeURIComponent(cleanNumber)}`;
+        if (cleanSlug === "cpc" && /order/i.test(cleanNumber)) {
+          const orderRuleMatch = cleanNumber.match(/order[-_\s/]*(\d+|[a-z]+)(?:[-_\s/]*rule[-_\s/]*(\d+))?/i);
+          if (orderRuleMatch) {
+            const ord = orderRuleMatch[1];
+            const rl = orderRuleMatch[2];
+            url = rl
+              ? `${INDIA_CODE_BASE_URL}/cpc/order/${ord}/rule/${rl}`
+              : `${INDIA_CODE_BASE_URL}/cpc/order/${ord}`;
+          }
         }
-      }
 
-      const response = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(3000) });
-      if (response.ok) {
-        const rawData = (await response.json()) as IRawIndiaCodeSectionResponse;
-        if (rawData.order && (rawData.heading || rawData.rules)) {
-          const ruleText =
-            rawData.text ||
-            rawData.html ||
-            (Array.isArray(rawData.rules)
-              ? rawData.rules.map((r) => `${r.rule}. ${r.heading}`).join("\n\n")
-              : "");
-          return {
-            act: {
-              id: "cpc",
-              short_title: (rawData.act_title as string) || "The Code of Civil Procedure, 1908",
-              act_year: 1908,
-              unit: "rule",
-            },
-            section: {
-              number: rawData.rule
-                ? `Order ${rawData.order_arabic || rawData.order} Rule ${rawData.rule}`
-                : `Order ${rawData.order_arabic || rawData.order}`,
-              heading: (rawData.heading || rawData.title || `Order ${rawData.order_arabic || rawData.order}`) as string,
-              text: ruleText,
-            },
-            classification: [],
-            judgments: [],
-          };
+        const response = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(3000) });
+        if (response.ok) {
+          const rawData = (await response.json()) as IRawIndiaCodeSectionResponse;
+          if (rawData.order && (rawData.heading || rawData.rules)) {
+            const ruleText =
+              rawData.text ||
+              rawData.html ||
+              (Array.isArray(rawData.rules)
+                ? rawData.rules.map((r) => `${r.rule}. ${r.heading}`).join("\n\n")
+                : "");
+            return {
+              act: {
+                id: "cpc",
+                short_title: (rawData.act_title as string) || "The Code of Civil Procedure, 1908",
+                act_year: 1908,
+                unit: "rule",
+              },
+              section: {
+                number: rawData.rule
+                  ? `Order ${rawData.order_arabic || rawData.order} Rule ${rawData.rule}`
+                  : `Order ${rawData.order_arabic || rawData.order}`,
+                heading: (rawData.heading || rawData.title || `Order ${rawData.order_arabic || rawData.order}`) as string,
+                text: ruleText,
+              },
+              classification: [],
+              judgments: [],
+            };
+          }
+          return rawData as unknown as IIndiaCodeSectionDetail;
+        } else if (response.status === 410 || response.status === 404) {
+          IndiaCodeService.externalApiDisabled = true;
         }
-        return rawData as unknown as IIndiaCodeSectionDetail;
+      } catch {
+        // Fall through to database
       }
-    } catch {
-      // Fall through to database
     }
 
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanSlug);
+    const slugCandidates = isUuid ? [] : this.getAliasCandidates(cleanSlug);
     const dbAct = await db.query.bareActs.findFirst({
-      where: isUuid ? eq(bareActs.id, cleanSlug) : eq(bareActs.slug, cleanSlug),
+      where: isUuid ? eq(bareActs.id, cleanSlug) : inArray(bareActs.slug, slugCandidates),
     });
 
     if (dbAct) {
@@ -1249,47 +1334,175 @@ class IndiaCodeService {
     return acronym.slice(0, 15);
   }
 
-  public deduceCategory(
-    title: string,
-    longTitle?: string
-  ): (typeof bareActCategoryEnum.enumValues)[number] {
-    const combined = `${title} ${longTitle || ""}`.toLowerCase();
-    if (combined.includes("penal") || combined.includes("criminal") || combined.includes("sanhita") || combined.includes("offence") || combined.includes("police")) {
+  private classifyText(text: string): (typeof bareActCategoryEnum.enumValues)[number] {
+    const combined = text.toLowerCase();
+
+    if (
+      /\bconstitution(al)?\b/.test(combined) ||
+      combined.includes("citizenship") ||
+      combined.includes("representation of the people") ||
+      combined.includes("election commission") ||
+      combined.includes("delimitation") ||
+      combined.includes("right to information") ||
+      combined.includes("protection of human rights") ||
+      combined.includes("lokpal") ||
+      combined.includes("official languages") ||
+      combined.includes("readjustment of representation") ||
+      combined.includes("constituencies") ||
+      combined.includes("scheduled castes") ||
+      combined.includes("scheduled tribes") ||
+      combined.includes("commission for minorities") ||
+      combined.includes("commission for women")
+    ) {
+      return "constitutional";
+    }
+    if (
+      combined.includes("penal") ||
+      combined.includes("criminal") ||
+      combined.includes("sanhita") ||
+      combined.includes("sakshya") ||
+      combined.includes("offence") ||
+      combined.includes("police") ||
+      combined.includes("prevention of corruption") ||
+      combined.includes("pocso") ||
+      combined.includes("narcotic") ||
+      combined.includes("unlawful activities")
+    ) {
       return "criminal";
     }
-    if (combined.includes("company") || combined.includes("corporate") || combined.includes("commercial") || combined.includes("partnership") || combined.includes("goods") || combined.includes("competition")) {
-      return "corporate_commercial";
-    }
-    if (combined.includes("bank") || combined.includes("negotiable") || combined.includes("sebi") || combined.includes("securities") || combined.includes("foreign exchange") || combined.includes("insolvency") || combined.includes("debts recovery")) {
-      return "banking_finance";
-    }
-    if (combined.includes("constitution") || combined.includes("civil procedure") || combined.includes("limitation") || combined.includes("specific relief") || combined.includes("court") || combined.includes("advocate")) {
-      return "civil_procedure";
-    }
-    if (combined.includes("property") || combined.includes("real estate") || combined.includes("rera") || combined.includes("transfer of property") || combined.includes("tenancy") || combined.includes("rent")) {
-      return "property_realestate";
-    }
-    if (combined.includes("labour") || combined.includes("employment") || combined.includes("industrial") || combined.includes("wages") || combined.includes("factory") || combined.includes("posh") || combined.includes("workplace")) {
-      return "labour_employment";
-    }
-    if (combined.includes("marriage") || combined.includes("divorce") || combined.includes("succession") || combined.includes("domestic violence") || combined.includes("guardian") || combined.includes("family")) {
-      return "family_personal";
-    }
-    if (combined.includes("tax") || combined.includes("gst") || combined.includes("customs") || combined.includes("excise") || combined.includes("stamp")) {
-      return "taxation";
-    }
-    if (combined.includes("information technology") || combined.includes("data protection") || combined.includes("cyber") || combined.includes("copyright") || combined.includes("patent") || combined.includes("trademark")) {
-      return "cyber_ipr";
-    }
-    if (combined.includes("consumer") || combined.includes("environment") || combined.includes("pollution") || combined.includes("forest") || combined.includes("wildlife")) {
-      return "consumer_environment";
-    }
-    if (combined.includes("motor vehicles") || combined.includes("traffic") || combined.includes("accident")) {
-      return "motor_accidents";
-    }
-    if (combined.includes("arbitration") || combined.includes("conciliation") || combined.includes("mediation")) {
+    if (
+      combined.includes("arbitration") ||
+      combined.includes("conciliation") ||
+      combined.includes("mediation")
+    ) {
       return "arbitration_adr";
     }
+    if (
+      combined.includes("information technology") ||
+      combined.includes("data protection") ||
+      combined.includes("cyber") ||
+      combined.includes("copyright") ||
+      combined.includes("patent") ||
+      combined.includes("trademark") ||
+      combined.includes("trade mark")
+    ) {
+      return "cyber_ipr";
+    }
+    if (
+      combined.includes("motor vehicles") ||
+      combined.includes("traffic") ||
+      combined.includes("carriage by road")
+    ) {
+      return "motor_accidents";
+    }
+    if (
+      combined.includes("consumer") ||
+      combined.includes("environment") ||
+      combined.includes("pollution") ||
+      combined.includes("air quality") ||
+      combined.includes("forest") ||
+      combined.includes("wildlife") ||
+      combined.includes("biodiversity")
+    ) {
+      return "consumer_environment";
+    }
+    if (
+      /\btax(ation|es)?\b/.test(combined) ||
+      /\bgst\b/.test(combined) ||
+      combined.includes("goods and services tax") ||
+      /\bcustoms\b/.test(combined) ||
+      /\bexcise\b/.test(combined) ||
+      /\bstamp\b/.test(combined) ||
+      /\bcess\b/.test(combined)
+    ) {
+      return "taxation";
+    }
+    if (
+      combined.includes("labour") ||
+      combined.includes("employment") ||
+      combined.includes("industrial") ||
+      combined.includes("wages") ||
+      combined.includes("factory") ||
+      combined.includes("factories") ||
+      combined.includes("provident fund") ||
+      combined.includes("gratuity") ||
+      combined.includes("maternity") ||
+      combined.includes("workplace")
+    ) {
+      return "labour_employment";
+    }
+    if (
+      combined.includes("marriage") ||
+      combined.includes("divorce") ||
+      combined.includes("succession") ||
+      combined.includes("domestic violence") ||
+      combined.includes("guardian") ||
+      combined.includes("adoption") ||
+      combined.includes("family court")
+    ) {
+      return "family_personal";
+    }
+    if (
+      combined.includes("bank") ||
+      combined.includes("negotiable") ||
+      combined.includes("sebi") ||
+      combined.includes("securities") ||
+      combined.includes("foreign exchange") ||
+      combined.includes("insolvency") ||
+      combined.includes("bankruptcy") ||
+      combined.includes("securitisation") ||
+      combined.includes("recovery of debts") ||
+      combined.includes("insurance")
+    ) {
+      return "banking_finance";
+    }
+    if (
+      combined.includes("company") ||
+      combined.includes("companies") ||
+      combined.includes("corporate") ||
+      combined.includes("commercial") ||
+      combined.includes("partnership") ||
+      combined.includes("sale of goods") ||
+      combined.includes("contract") ||
+      combined.includes("competition")
+    ) {
+      return "corporate_commercial";
+    }
+    if (
+      combined.includes("property") ||
+      combined.includes("real estate") ||
+      combined.includes("rera") ||
+      combined.includes("transfer of property") ||
+      combined.includes("tenancy") ||
+      /\brent\b/.test(combined) ||
+      combined.includes("land acquisition")
+    ) {
+      return "property_realestate";
+    }
+    if (
+      combined.includes("civil procedure") ||
+      combined.includes("limitation") ||
+      combined.includes("specific relief") ||
+      combined.includes("contempt of court") ||
+      combined.includes("gram nyayalaya") ||
+      combined.includes("legal services") ||
+      /\bcourt(s)?\b/.test(combined) ||
+      combined.includes("advocate")
+    ) {
+      return "civil_procedure";
+    }
+    return "general_special";
+  }
+
+  public deduceCategory(
+    title: string,
+    longTitle?: string,
+    slug?: string
+  ): (typeof bareActCategoryEnum.enumValues)[number] {
+    const cleanSlug = (slug || "").replace(/[-_]/g, " ");
+    const primary = this.classifyText(`${title} ${cleanSlug}`);
+    if (primary !== "general_special") return primary;
+    if (longTitle) return this.classifyText(longTitle);
     return "general_special";
   }
 
@@ -1346,7 +1559,7 @@ class IndiaCodeService {
     for (const act of acts) {
       if (!act.id || !act.short_title) continue;
       try {
-        const category = this.deduceCategory(act.short_title);
+        const category = this.deduceCategory(act.short_title, undefined, act.id);
         const shortCode = this.deriveShortCode(act.short_title, act.id);
 
         const isState = Boolean(
@@ -1401,7 +1614,7 @@ class IndiaCodeService {
 
     const category =
       (options?.category as (typeof bareActCategoryEnum.enumValues)[number] | undefined) ||
-      this.deduceCategory(act.short_title, act.long_title);
+      this.deduceCategory(act.short_title, act.long_title, act.id);
     const shortCode = this.deriveShortCode(act.short_title, act.id);
 
     const isStateAct = Boolean(
@@ -1413,7 +1626,7 @@ class IndiaCodeService {
     const jurisdiction: "state" | "central" = isStateAct ? "state" : "central";
 
     let actRecord = await db.query.bareActs.findFirst({
-      where: eq(bareActs.slug, act.id),
+      where: inArray(bareActs.slug, this.getAliasCandidates(act.id)),
     });
 
     if (!actRecord) {
@@ -1646,11 +1859,11 @@ class IndiaCodeService {
     }
 
     let actRecord = await db.query.bareActs.findFirst({
-      where: eq(bareActs.slug, act.id),
+      where: inArray(bareActs.slug, this.getAliasCandidates(act.id)),
     });
 
     if (!actRecord) {
-      const category = this.deduceCategory(act.short_title);
+      const category = this.deduceCategory(act.short_title, undefined, act.id);
       const [newAct] = await db
         .insert(bareActs)
         .values({
@@ -1720,6 +1933,132 @@ class IndiaCodeService {
       .returning();
 
     return savedSection;
+  }
+
+  public getBulkIngestStatus(): IBulkIngestStatus {
+    return {
+      ...IndiaCodeService.bulkIngestStatus,
+      errors: [...IndiaCodeService.bulkIngestStatus.errors],
+    };
+  }
+
+  public cancelBulkIngest(): IBulkIngestStatus {
+    if (IndiaCodeService.bulkIngestStatus.status === "running") {
+      IndiaCodeService.bulkIngestCancelRequested = true;
+    }
+    return this.getBulkIngestStatus();
+  }
+
+  public async startBulkIngestAll(uploadedByAdminId?: string): Promise<IBulkIngestStatus> {
+    if (IndiaCodeService.bulkIngestStatus.status === "running") {
+      return this.getBulkIngestStatus();
+    }
+
+    const liveActs = await this.fetchLiveCentralActs();
+    if (!liveActs.length) {
+      throw new AppError("Could not load Central Acts directory from legislations.in.", 502);
+    }
+
+    const dbRows = await db
+      .select({ slug: bareActs.slug, totalSections: bareActs.totalSections })
+      .from(bareActs);
+
+    const installedWithSections = new Set(
+      dbRows
+        .filter((r) => Number(r.totalSections || 0) > 0)
+        .map((r) => r.slug.toLowerCase().trim())
+    );
+
+    const pendingActs: ICentralActIndexItem[] = [];
+    let skippedCount = 0;
+
+    for (const act of liveActs) {
+      const candidates = this.getAliasCandidates(act.slug);
+      if (candidates.some((c) => installedWithSections.has(c))) {
+        skippedCount++;
+      } else {
+        pendingActs.push(act);
+      }
+    }
+
+    IndiaCodeService.bulkIngestCancelRequested = false;
+    IndiaCodeService.bulkIngestStatus = {
+      status: pendingActs.length === 0 ? "completed" : "running",
+      total: liveActs.length,
+      processed: skippedCount,
+      imported: 0,
+      skipped: skippedCount,
+      failed: 0,
+      currentActTitle: pendingActs[0]?.title || null,
+      currentActSlug: pendingActs[0]?.slug || null,
+      startedAt: new Date().toISOString(),
+      finishedAt: pendingActs.length === 0 ? new Date().toISOString() : null,
+      errors: [],
+    };
+
+    if (pendingActs.length > 0) {
+      void this.runBulkIngestJob(pendingActs, uploadedByAdminId);
+    }
+
+    return this.getBulkIngestStatus();
+  }
+
+  private async runBulkIngestJob(
+    pendingActs: ICentralActIndexItem[],
+    uploadedByAdminId?: string
+  ): Promise<void> {
+    const CONCURRENCY = 3;
+    let cursor = 0;
+
+    const worker = async () => {
+      while (cursor < pendingActs.length) {
+        if (IndiaCodeService.bulkIngestCancelRequested) {
+          return;
+        }
+        const idx = cursor++;
+        const act = pendingActs[idx];
+        IndiaCodeService.bulkIngestStatus.currentActTitle = act.title;
+        IndiaCodeService.bulkIngestStatus.currentActSlug = act.slug;
+
+        try {
+          await this.importActWithSections(act.slug, {
+            uploadedByAdminId,
+            hintTitle: act.title,
+          });
+          IndiaCodeService.bulkIngestStatus.imported++;
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          IndiaCodeService.bulkIngestStatus.failed++;
+          if (IndiaCodeService.bulkIngestStatus.errors.length < 30) {
+            IndiaCodeService.bulkIngestStatus.errors.push({
+              slug: act.slug,
+              title: act.title,
+              error: message,
+            });
+          }
+        } finally {
+          IndiaCodeService.bulkIngestStatus.processed++;
+        }
+
+        // Gentle pacing to avoid rate-limiting legislations.in
+        await new Promise((resolve) => setTimeout(resolve, 180));
+      }
+    };
+
+    try {
+      await Promise.all(
+        Array.from({ length: Math.min(CONCURRENCY, pendingActs.length) }, () => worker())
+      );
+      IndiaCodeService.bulkIngestStatus.status = IndiaCodeService.bulkIngestCancelRequested
+        ? "cancelled"
+        : "completed";
+    } catch {
+      IndiaCodeService.bulkIngestStatus.status = "failed";
+    } finally {
+      IndiaCodeService.bulkIngestStatus.currentActTitle = null;
+      IndiaCodeService.bulkIngestStatus.currentActSlug = null;
+      IndiaCodeService.bulkIngestStatus.finishedAt = new Date().toISOString();
+    }
   }
 }
 

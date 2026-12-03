@@ -249,6 +249,20 @@ export const BASE_CRIMINAL_COMPARISONS = [
 ];
 
 export class BareActService {
+  public resolveEffectiveCategory(act: {
+    title: string;
+    longTitle?: string | null;
+    slug: string;
+    category: (typeof bareActCategoryEnum.enumValues)[number];
+  }): (typeof bareActCategoryEnum.enumValues)[number] {
+    const deduced = indiaCodeService.deduceCategory(
+      act.title || "",
+      act.longTitle || undefined,
+      act.slug || undefined
+    );
+    return deduced !== "general_special" ? deduced : act.category;
+  }
+
   async listActs(query: {
     q?: string;
     category?: string;
@@ -281,10 +295,6 @@ export class BareActService {
           sql`${bareActs.keywords}::text ILIKE ${searchTerm}`
         )!
       );
-    }
-
-    if (query.category) {
-      conditions.push(eq(bareActs.category, query.category as (typeof bareActCategoryEnum.enumValues)[number]));
     }
 
     if (query.jurisdiction) {
@@ -338,19 +348,42 @@ export class BareActService {
         break;
     }
 
-    let [acts, [{ totalCount }]] = await Promise.all([
-      db
+    let acts: (typeof bareActs.$inferSelect)[] = [];
+    let totalCount = 0;
+
+    if (query.category) {
+      const allMatchingOtherFilters = await db
         .select()
         .from(bareActs)
         .where(whereClause)
-        .orderBy(orderByClause)
-        .limit(limit)
-        .offset(offset),
-      db
-        .select({ totalCount: count() })
-        .from(bareActs)
-        .where(whereClause),
-    ]);
+        .orderBy(orderByClause);
+
+      const categoryMatched = allMatchingOtherFilters
+        .filter((row) => this.resolveEffectiveCategory(row) === query.category)
+        .map((row) => ({ ...row, category: this.resolveEffectiveCategory(row) }));
+
+      totalCount = categoryMatched.length;
+      acts = categoryMatched.slice(offset, offset + limit);
+    } else {
+      const [pagedActs, [{ totalCount: sqlCount }]] = await Promise.all([
+        db
+          .select()
+          .from(bareActs)
+          .where(whereClause)
+          .orderBy(orderByClause)
+          .limit(limit)
+          .offset(offset),
+        db
+          .select({ totalCount: count() })
+          .from(bareActs)
+          .where(whereClause),
+      ]);
+      acts = pagedActs.map((row) => ({
+        ...row,
+        category: this.resolveEffectiveCategory(row),
+      }));
+      totalCount = Number(sqlCount);
+    }
 
     // Fallback: If no acts in local DB match search or state query, query IndiaCode / e-Courts API
     // ONLY when an explicit search term or state name is provided (prevents unneeded external queries)
@@ -383,8 +416,13 @@ export class BareActService {
           ]);
 
           if (syncedActs.length > 0) {
-            acts = syncedActs;
-            totalCount = newTotal;
+            const matchedSynced = (
+              query.category
+                ? syncedActs.filter((row) => this.resolveEffectiveCategory(row) === query.category)
+                : syncedActs
+            ).map((row) => ({ ...row, category: this.resolveEffectiveCategory(row) }));
+            acts = matchedSynced;
+            totalCount = query.category ? matchedSynced.length : Number(newTotal);
           } else {
             const slugs = searchRes.acts.map((a) => a.id).filter(Boolean);
             if (slugs.length > 0) {
@@ -393,9 +431,14 @@ export class BareActService {
                 .from(bareActs)
                 .where(inArray(bareActs.slug, slugs))
                 .limit(limit);
-              if (fallbackActs.length > 0) {
-                acts = fallbackActs;
-                totalCount = fallbackActs.length;
+              const matchedFallback = (
+                query.category
+                  ? fallbackActs.filter((row) => this.resolveEffectiveCategory(row) === query.category)
+                  : fallbackActs
+              ).map((row) => ({ ...row, category: this.resolveEffectiveCategory(row) }));
+              if (matchedFallback.length > 0) {
+                acts = matchedFallback;
+                totalCount = matchedFallback.length;
               }
             }
           }
@@ -1074,13 +1117,20 @@ export class BareActService {
   }
 
   async getCategories() {
-    const counts = await db
+    const rows = await db
       .select({
+        title: bareActs.title,
+        longTitle: bareActs.longTitle,
+        slug: bareActs.slug,
         category: bareActs.category,
-        count: count(),
       })
-      .from(bareActs)
-      .groupBy(bareActs.category);
+      .from(bareActs);
+
+    const countMap = new Map<(typeof bareActCategoryEnum.enumValues)[number], number>();
+    for (const row of rows) {
+      const effective = this.resolveEffectiveCategory(row);
+      countMap.set(effective, (countMap.get(effective) || 0) + 1);
+    }
 
     const categoryDefinitions = [
       {
@@ -1168,8 +1218,6 @@ export class BareActService {
         icon: "BookOpen",
       },
     ];
-
-    const countMap = new Map(counts.map((c) => [c.category, Number(c.count)]));
 
     return categoryDefinitions.map((cat) => ({
       ...cat,
