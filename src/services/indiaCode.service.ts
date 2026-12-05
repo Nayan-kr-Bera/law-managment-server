@@ -374,7 +374,11 @@ class IndiaCodeService {
     }
 
     const cached = IndiaCodeService.parsedActDetailsCache.get(clean);
-    if (cached && Date.now() - cached.timestamp < 3 * 60 * 60 * 1000) {
+    if (
+      cached &&
+      Date.now() - cached.timestamp < 3 * 60 * 60 * 1000 &&
+      (cached.data.sections.length > 0 || cached.data.overview.act.section_count === 0)
+    ) {
       console.log(`[IndiaCodeService] ⚡ Serving cached live Act details for '${clean}'.`);
       return cached.data;
     }
@@ -494,14 +498,20 @@ class IndiaCodeService {
             .trim()
         : matched.title;
 
-      const secRegex = /<section class="act-section"[^>]*id="([^"]*)"[\s\S]*?<h3 class="act-section-heading">([\s\S]*?)<\/h3>([\s\S]*?)<\/section>/gi;
+      // Match the semantic section/heading classes, not a specific heading level
+      // (the source has used both h2 and h3, and may change its markup again).
+      const secRegex = /<section\b(?=[^>]*\bclass=["'][^"']*\bact-section\b[^"']*["'])(?=[^>]*\bid=["']([^"']+)["'])[^>]*>([\s\S]*?)<\/section>/gi;
+      const headingRegex = /<([a-z][\w:-]*)\b(?=[^>]*\bclass=["'][^"']*\bact-section-heading\b[^"']*["'])[^>]*>([\s\S]*?)<\/\1>/i;
       const parsedSections: Array<{ number: string; heading: string; text: string }> = [];
       let m;
 
       while ((m = secRegex.exec(html)) !== null) {
         const secId = m[1];
-        const headingRaw = m[2].replace(/<[^>]*>/g, "").trim();
-        const bodyHtml = m[3];
+        const sectionHtml = m[2];
+        const headingMatch = headingRegex.exec(sectionHtml);
+        if (!headingMatch) continue;
+        const headingRaw = headingMatch[2].replace(/<[^>]*>/g, "").trim();
+        const bodyHtml = sectionHtml.slice(headingMatch.index + headingMatch[0].length);
 
         const numMatch = headingRaw.match(/^(\d+[a-zA-Z]?|[a-zA-Z]+)\.\s*(.*)$/);
         const num = numMatch ? numMatch[1] : secId.replace(/^sec-/i, "");
@@ -940,6 +950,12 @@ class IndiaCodeService {
     const { overview, sections } = liveAct;
     const act = overview.act;
     if (!act || !act.id) return;
+    if (sections.length === 0 || (act.section_count && sections.length < act.section_count)) {
+      console.warn(
+        `[IndiaCodeService] ⚠️ Skipping persistence for '${act.short_title}': parsed ${sections.length} of ${act.section_count || "unknown"} expected sections.`
+      );
+      return;
+    }
 
     console.log(`[IndiaCodeService] 💾 Auto-persisting enactment '${act.short_title}' (${act.id}) with ${sections.length} sections into PostgreSQL...`);
 
