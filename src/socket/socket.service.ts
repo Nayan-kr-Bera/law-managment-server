@@ -85,3 +85,17 @@ export const emitTicketClosed = (ticketId: string): void => {
   // Evict all sockets from this closed ticket's room
   io.in(`ticket_${ticketId}`).socketsLeave(`ticket_${ticketId}`);
 };
+
+/**
+ * Broadcasts Open India Law judgment / bare-act background sync state changes
+ * so Admin Redux / RTK Query refetches fresh DB counts on completion without HTTP polling
+ */
+export const emitOpenLawJudgmentSyncStatus = (statusData: unknown): void => {
+  if (!io) return;
+  io.emit("open_law_judgment_sync", statusData);
+};
+
+export const emitOpenLawBareActSyncStatus = (statusData: unknown): void => {
+  if (!io) return;
+  io.emit("open_law_bare_act_sync", statusData);
+};

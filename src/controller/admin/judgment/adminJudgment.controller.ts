@@ -4,6 +4,11 @@ import { courtJudgments } from "../../../db/schema/index.js";
 import { and, desc, eq, ilike, or, sql } from "drizzle-orm";
 import ResponseHandler from "../../../utils/responseHandler.js";
 import CustomErrorHandler from "../../../utils/customErrorHandler.js";
+import {
+  getCachedJudgmentAggregates,
+  invalidateJudgmentStatsCache,
+} from "../../../utils/judgmentStatsCache.js";
+import openIndiaLawJudgmentsService from "../../../services/openIndiaLawJudgments.service.js";
 
 export const adminJudgmentController = {
   async getJudgments(req: Request, res: Response, next: NextFunction) {
@@ -22,49 +27,90 @@ export const adminJudgmentController = {
       const offset = (pageNum - 1) * limitNum;
 
       const conditions = [];
+      const hasSearch = Boolean(q && q.trim());
+      const hasCourtLevel = Boolean(courtLevel && courtLevel !== "all");
+      const hasYear = Boolean(year && year.trim());
+      const hasFeatured = isFeatured !== undefined;
 
-      if (q && q.trim()) {
-        const queryPattern = `%${q.trim()}%`;
-        conditions.push(
-          or(
-            ilike(courtJudgments.title, queryPattern),
-            ilike(courtJudgments.citation, queryPattern),
-            ilike(courtJudgments.actSection, queryPattern),
-            ilike(courtJudgments.court, queryPattern),
-            ilike(courtJudgments.summary, queryPattern)
-          )
-        );
+      if (hasSearch) {
+        const cleanQ = q!.trim();
+        const queryPattern = `%${cleanQ}%`;
+        // Use GIN pg_trgm indexed columns (with IS NOT NULL predicate to match partial trigram indexes!)
+        if (/\d/.test(cleanQ)) {
+          conditions.push(
+            or(
+              ilike(courtJudgments.title, queryPattern),
+              sql`(${courtJudgments.neutralCitation} IS NOT NULL AND ${courtJudgments.neutralCitation} ILIKE ${queryPattern})`,
+              sql`(${courtJudgments.citation} IS NOT NULL AND ${courtJudgments.citation} ILIKE ${queryPattern})`
+            )
+          );
+        } else {
+          conditions.push(ilike(courtJudgments.title, queryPattern));
+        }
       }
 
-      if (courtLevel && courtLevel !== "all") {
-        conditions.push(eq(courtJudgments.courtLevel, courtLevel));
+      if (hasCourtLevel) {
+        conditions.push(eq(courtJudgments.courtLevel, courtLevel!));
       }
 
-      if (year) {
-        conditions.push(eq(courtJudgments.year, parseInt(year, 10)));
+      if (hasYear) {
+        conditions.push(eq(courtJudgments.year, parseInt(year!, 10)));
       }
 
-      if (isFeatured !== undefined) {
+      if (hasFeatured) {
         conditions.push(eq(courtJudgments.isFeatured, isFeatured === "true"));
       }
 
       const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+      const canUseCachedCount = !hasSearch && !hasYear && !hasFeatured;
 
-      const [judgmentsList, totalCountResult] = await Promise.all([
+      // Omit heavy TOASTed fullText column on the Admin paginated list (95% smaller payload & zero TOAST reads)
+      const [judgmentsList, total] = await Promise.all([
         db
-          .select()
+          .select({
+            id: courtJudgments.id,
+            title: courtJudgments.title,
+            citation: courtJudgments.citation,
+            neutralCitation: courtJudgments.neutralCitation,
+            equivalentCitations: courtJudgments.equivalentCitations,
+            court: courtJudgments.court,
+            courtLevel: courtJudgments.courtLevel,
+            date: courtJudgments.date,
+            decisionDate: courtJudgments.decisionDate,
+            year: courtJudgments.year,
+            bench: courtJudgments.bench,
+            benchStrength: courtJudgments.benchStrength,
+            petitioner: courtJudgments.petitioner,
+            respondent: courtJudgments.respondent,
+            actSection: courtJudgments.actSection,
+            ratioDecidendi: courtJudgments.ratioDecidendi,
+            summary: courtJudgments.summary,
+            cnr: courtJudgments.cnr,
+            url: courtJudgments.url,
+            isFeatured: courtJudgments.isFeatured,
+            createdAt: courtJudgments.createdAt,
+            updatedAt: courtJudgments.updatedAt,
+          })
           .from(courtJudgments)
           .where(whereClause)
-          .orderBy(desc(courtJudgments.year), desc(courtJudgments.createdAt))
+          .orderBy(sql`${courtJudgments.year} DESC NULLS LAST`, desc(courtJudgments.createdAt))
           .limit(limitNum)
           .offset(offset),
-        db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(courtJudgments)
-          .where(whereClause),
+        canUseCachedCount
+          ? getCachedJudgmentAggregates().then((agg) => {
+              if (hasCourtLevel) {
+                if (courtLevel === "supreme_court") return agg.supremeCourtCount;
+                if (courtLevel === "high_court") return agg.highCourtsTotal;
+                if (courtLevel === "tribunal") return agg.tribunalTotal;
+              }
+              return agg.total;
+            })
+          : db
+              .select({ count: sql<number>`count(*)::int` })
+              .from(courtJudgments)
+              .where(whereClause)
+              .then((r) => r[0]?.count || 0),
       ]);
-
-      const total = totalCountResult[0]?.count || 0;
 
       return res.status(200).json(
         ResponseHandler(200, "Judgments retrieved successfully", {
@@ -133,6 +179,8 @@ export const adminJudgmentController = {
         })
         .returning();
 
+      invalidateJudgmentStatsCache();
+
       return res
         .status(201)
         .json(ResponseHandler(201, "Judgment added to central legal library", newJudgment));
@@ -199,6 +247,8 @@ export const adminJudgmentController = {
         .where(eq(courtJudgments.id, id))
         .returning();
 
+      invalidateJudgmentStatsCache();
+
       return res
         .status(200)
         .json(ResponseHandler(200, "Judgment updated successfully", updated));
@@ -223,6 +273,8 @@ export const adminJudgmentController = {
       if (!deleted) {
         return next(CustomErrorHandler.notFound("Judgment not found"));
       }
+
+      invalidateJudgmentStatsCache();
 
       return res
         .status(200)
@@ -360,6 +412,61 @@ export const adminJudgmentController = {
       console.error("[adminJudgmentController.importFromEcourts] Error:", err);
       const msg = err instanceof Error ? err.message : "Failed to import from eCourts";
       return next(CustomErrorHandler.serverError(msg));
+    }
+  },
+
+  async listOpenLawCourts(_req: Request, res: Response, next: NextFunction) {
+    try {
+      const data = await openIndiaLawJudgmentsService.listCourts();
+      return res
+        .status(200)
+        .json(ResponseHandler(200, "Open India Law courts fetched", data));
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  async startOpenLawJudgmentImport(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { courts, limitPerCourt, mode } = (req.body || {}) as {
+        courts?: string[];
+        limitPerCourt?: number;
+        mode?: "latest" | "from_start";
+      };
+      const adminUserId = req.adminUser?.userId || req.user?.userId;
+      const status = await openIndiaLawJudgmentsService.startImport(
+        courts,
+        limitPerCourt ?? 100,
+        adminUserId,
+        mode ?? "latest"
+      );
+      return res
+        .status(202)
+        .json(ResponseHandler(202, "Open India Law judgment import started", status));
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  async getOpenLawJudgmentImportStatus(_req: Request, res: Response, next: NextFunction) {
+    try {
+      const status = openIndiaLawJudgmentsService.getImportStatus();
+      return res
+        .status(200)
+        .json(ResponseHandler(200, "Open India Law judgment import status fetched", status));
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  async cancelOpenLawJudgmentImport(_req: Request, res: Response, next: NextFunction) {
+    try {
+      const status = openIndiaLawJudgmentsService.cancelImport();
+      return res
+        .status(200)
+        .json(ResponseHandler(200, "Open India Law judgment import cancellation requested", status));
+    } catch (error) {
+      return next(error);
     }
   },
 };

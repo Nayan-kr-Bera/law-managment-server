@@ -19,6 +19,13 @@ router.get(
   judgmentAiController.getJudgments,
 );
 
+// 2a. Get Court Filter Tabs & Counts (Supreme Court + High Courts + Years)
+router.get(
+  "/courts",
+  auth,
+  judgmentAiController.getCourtFilters,
+);
+
 // 2b. Fast Neutral Citation & Cross-Reference Lookup (Zero heavy load)
 router.get(
   "/lookup",

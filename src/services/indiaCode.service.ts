@@ -17,6 +17,9 @@ import { AppError } from "../middleware/errorHandler.js";
  * Tier 3 External API wrapper (with short timeout & cache-aside auto-persist to PostgreSQL).
  */
 const INDIA_CODE_BASE_URL = process.env.INDIA_CODE_API_URL || "https://indiacode.ecourtsindia.com/api/v1";
+const INDIA_CODE_API_KEY = (process.env.INDIA_CODE_API_KEY || "").trim();
+const INDIACODE_LIVE_ENABLED =
+  process.env.ENABLE_INDIACODE_API === "true" || Boolean(INDIA_CODE_API_KEY);
 
 export interface IIndiaCodeSearchResult {
   id: string;
@@ -169,8 +172,21 @@ class IndiaCodeService {
   private static centralActsCache: { timestamp: number; acts: ICentralActIndexItem[] } | null = null;
   private static parsedActDetailsCache = new Map<string, { timestamp: number; data: ILiveParsedAct }>();
   private static externalApiDisabled: boolean =
-    INDIA_CODE_BASE_URL.includes("indiacode.ecourtsindia.com") ||
+    !INDIACODE_LIVE_ENABLED ||
+    (!INDIA_CODE_API_KEY && INDIA_CODE_BASE_URL.includes("indiacode.ecourtsindia.com")) ||
     process.env.DISABLE_EXTERNAL_INDIACODE === "true";
+
+  private getExternalApiHeaders(): Record<string, string> {
+    if (!INDIA_CODE_API_KEY) return {};
+    return {
+      Authorization: `Bearer ${INDIA_CODE_API_KEY}`,
+      "x-api-key": INDIA_CODE_API_KEY,
+    };
+  }
+
+  public isLiveIntegrationEnabled(): boolean {
+    return INDIACODE_LIVE_ENABLED;
+  }
   private static bulkIngestStatus: IBulkIngestStatus = {
     status: "idle",
     total: 0,
@@ -284,6 +300,9 @@ class IndiaCodeService {
   }
 
   public async fetchLiveCentralActs(): Promise<ICentralActIndexItem[]> {
+    if (!INDIACODE_LIVE_ENABLED) {
+      return [];
+    }
     const CACHE_TTL_MS = 3 * 60 * 60 * 1000;
     if (
       IndiaCodeService.centralActsCache &&
@@ -367,6 +386,9 @@ class IndiaCodeService {
   }
 
   public async fetchLiveActDetails(slugOrHref: string, hintTitle?: string): Promise<ILiveParsedAct | null> {
+    if (!INDIACODE_LIVE_ENABLED) {
+      return null;
+    }
     let clean = (slugOrHref || "").toLowerCase().trim();
     if (!clean) return null;
     if (IndiaCodeService.SLUG_ALIASES[clean]) {
@@ -610,7 +632,10 @@ class IndiaCodeService {
 
         const url = `${INDIA_CODE_BASE_URL}/acts?${params.toString()}`;
         console.log(`[IndiaCodeService] 🌐 Probing external IndiaCode API: ${url}`);
-        const response = await fetch(url, { signal: AbortSignal.timeout(1200) });
+        const response = await fetch(url, {
+          headers: this.getExternalApiHeaders(),
+          signal: AbortSignal.timeout(1200),
+        });
         if (response.ok) {
           const data = (await response.json()) as {
             acts?: Array<Record<string, unknown>>;
@@ -946,13 +971,36 @@ class IndiaCodeService {
     }
   }
 
+  private truncate(value: string | null | undefined, maxLen: number): string {
+    const str = (value ?? "").trim();
+    return str.length > maxLen ? str.slice(0, maxLen) : str;
+  }
+
+  private truncateNullable(value: string | null | undefined, maxLen: number): string | null {
+    const str = (value ?? "").trim();
+    if (!str) return null;
+    return str.length > maxLen ? str.slice(0, maxLen) : str;
+  }
+
+  private buildSectionSlug(actSlug: string, pureNum: string): string {
+    const cleanNum =
+      pureNum
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, "-")
+        .replace(/^-+|-+$/g, "") || "sec";
+    const suffix = `-section-${cleanNum}`;
+    const maxPrefix = Math.max(1, 255 - suffix.length);
+    const prefix = (actSlug || "act").toLowerCase().slice(0, maxPrefix).replace(/-+$/g, "");
+    return `${prefix}${suffix}`.slice(0, 255);
+  }
+
   public async autoPersistActToDatabase(liveAct: ILiveParsedAct): Promise<void> {
     const { overview, sections } = liveAct;
     const act = overview.act;
     if (!act || !act.id) return;
-    if (sections.length === 0 || (act.section_count && sections.length < act.section_count)) {
+    if (sections.length === 0) {
       console.warn(
-        `[IndiaCodeService] ⚠️ Skipping persistence for '${act.short_title}': parsed ${sections.length} of ${act.section_count || "unknown"} expected sections.`
+        `[IndiaCodeService] ⚠️ Skipping persistence for '${act.short_title}': parsed 0 sections.`
       );
       return;
     }
@@ -973,26 +1021,27 @@ class IndiaCodeService {
       let actId = existing?.id;
       if (!existing) {
         const category = this.deduceCategory(act.short_title, act.long_title, act.id);
-        const shortCode = this.deriveShortCode(act.short_title, act.id);
+        const shortCode = this.truncate(this.deriveShortCode(act.short_title, act.id), 50);
+        const safeSlug = this.truncate(act.id, 255);
         const [inserted] = await db
           .insert(bareActs)
           .values({
-            title: act.short_title,
+            title: this.truncate(act.short_title, 255),
             shortCode,
-            slug: act.id,
+            slug: safeSlug,
             longTitle: act.long_title || act.short_title,
-            actNumber: act.act_number || null,
+            actNumber: this.truncateNullable(act.act_number, 100),
             actYear: act.act_year || new Date().getFullYear(),
             category,
             jurisdiction: act.jurisdiction === "state" ? "state" : "central",
-            ministry: act.ministry || null,
+            ministry: this.truncateNullable(act.ministry, 255),
             status: "active",
             source: "system_seed",
             isFeatured: false,
-            totalSections: sections.length || act.section_count || 0,
+            totalSections: 0,
             totalChapters: 0,
             description: act.long_title || `Enactment: ${act.short_title}`,
-            keywords: [act.short_title.toLowerCase(), act.id, shortCode.toLowerCase()],
+            keywords: [act.short_title.toLowerCase(), safeSlug, shortCode.toLowerCase()],
           })
           .returning();
         actId = inserted.id;
@@ -1018,7 +1067,10 @@ class IndiaCodeService {
         const sec = sections[i];
         const rawNum = String(sec.number).trim();
         const pureNum = rawNum.replace(/^(section|article|order|rule)\s+/i, "").trim();
-        const secNumberStr = act.unit === "article" ? `Article ${pureNum}` : `Section ${pureNum}`;
+        const secNumberStr = this.truncate(
+          act.unit === "article" ? `Article ${pureNum}` : `Section ${pureNum}`,
+          100
+        );
 
         if (
           existingSet.has(rawNum.toLowerCase()) ||
@@ -1029,14 +1081,14 @@ class IndiaCodeService {
         }
 
         const secNumeric = this.parseNumeric(pureNum);
-        const secSlug = `${existing?.slug || act.id}-section-${pureNum.toLowerCase()}`;
+        const secSlug = this.buildSectionSlug(existing?.slug || act.id, pureNum);
 
         newSecRecords.push({
           actId,
           sectionType: act.unit === "article" ? "article" : "section",
           sectionNumber: secNumberStr,
           sectionNumeric: secNumeric,
-          title: sec.heading || `Section ${pureNum}`,
+          title: this.truncate(sec.heading || `Section ${pureNum}`, 500),
           slug: secSlug,
           content: sec.text || sec.heading || `Section ${pureNum} of ${act.short_title}`,
           bailableStatus: "not_applicable",
@@ -1057,14 +1109,19 @@ class IndiaCodeService {
         }
       }
 
+      const [{ actualCount }] = await db
+        .select({ actualCount: count(bareActSections.id) })
+        .from(bareActSections)
+        .where(eq(bareActSections.actId, actId));
+
       await db
         .update(bareActs)
         .set({
-          totalSections: Math.max(act.section_count || 0, existingSecs.length + newSecRecords.length),
+          totalSections: Number(actualCount || 0),
         })
         .where(eq(bareActs.id, actId));
 
-      console.log(`[IndiaCodeService] ✅ Successfully auto-persisted '${act.short_title}' to PostgreSQL (${newSecRecords.length} new provisions saved).`);
+      console.log(`[IndiaCodeService] ✅ Successfully auto-persisted '${act.short_title}' to PostgreSQL (${newSecRecords.length} new provisions saved, ${actualCount} total in DB).`);
     } catch (err) {
       console.warn(`[IndiaCodeService] ⚠️ Auto-persist error for '${act.id}':`, err);
     }
@@ -1646,29 +1703,37 @@ class IndiaCodeService {
     });
 
     if (!actRecord) {
+      if (sections.length === 0) {
+        throw new AppError(`Act '${act.short_title}' has 0 sections available in source; skipping empty import.`, 422);
+      }
+      const safeSlug = this.truncate(act.id, 255);
+      const safeShortCode = this.truncate(shortCode, 50);
       const [inserted] = await db
         .insert(bareActs)
         .values({
-          title: act.short_title,
-          shortCode,
-          slug: act.id,
+          title: this.truncate(act.short_title, 255),
+          shortCode: safeShortCode,
+          slug: safeSlug,
           longTitle: act.long_title || act.short_title,
-          actNumber: act.act_number ? `Act No. ${act.act_number} of ${act.act_year || ""}`.trim() : null,
+          actNumber: this.truncateNullable(
+            act.act_number ? `Act No. ${act.act_number} of ${act.act_year || ""}`.trim() : null,
+            100
+          ),
           actYear: act.act_year || new Date().getFullYear(),
           category,
           jurisdiction,
-          stateJurisdiction,
-          ministry: act.ministry || null,
+          stateJurisdiction: this.truncateNullable(stateJurisdiction, 100),
+          ministry: this.truncateNullable(act.ministry, 255),
           status: act.in_force ? "active" : "amended",
-          enactmentDate: act.enact_date || null,
-          enforcementDate: act.enforcement_date || null,
+          enactmentDate: this.truncateNullable(act.enact_date, 50),
+          enforcementDate: this.truncateNullable(act.enforcement_date, 50),
           source: "admin_upload",
           uploadedByAdminId: options?.uploadedByAdminId || null,
           isFeatured: false,
-          totalSections: act.section_count || sections.length,
+          totalSections: 0,
           totalChapters: 0,
           description: act.long_title || `Statute enacted by Parliament of India in ${act.act_year}.`,
-          keywords: [act.short_title.toLowerCase(), act.id, shortCode.toLowerCase()],
+          keywords: [act.short_title.toLowerCase(), safeSlug, safeShortCode.toLowerCase()],
         })
         .returning();
       actRecord = inserted;
@@ -1677,9 +1742,8 @@ class IndiaCodeService {
       await db
         .update(bareActs)
         .set({
-          title: act.short_title,
+          title: this.truncate(act.short_title, 255),
           longTitle: act.long_title || actRecord.longTitle,
-          totalSections: act.section_count || sections.length,
         })
         .where(eq(bareActs.id, actRecord.id));
       console.log(`  🔄 Updated Act in DB: ${actRecord.title} (ID: ${actRecord.id})`);
@@ -1724,12 +1788,17 @@ class IndiaCodeService {
     const newOutlineRecords: (typeof bareActSections.$inferInsert)[] = [];
     for (let idx = 0; idx < sections.length; idx++) {
       const sec = sections[idx];
-      const secNumberStr = `${act.unit === "article" ? "Article" : "Section"} ${sec.number}`;
+      const pureNum = String(sec.number).replace(/^(section|article|order|rule)\s+/i, "").trim();
+      const secNumberStr = this.truncate(
+        `${act.unit === "article" ? "Article" : "Section"} ${pureNum}`,
+        100
+      );
       if (!existingSectionSet.has(secNumberStr.toLowerCase().trim())) {
-        const secSlug = `${act.id}-section-${sec.number.toLowerCase()}`;
-        const secNumeric = this.parseNumeric(sec.number);
+        const secSlug = this.buildSectionSlug(actRecord.slug || act.id, pureNum);
+        const secNumeric = this.parseNumeric(pureNum);
         const fullContent =
           liveSectionsMap.get(sec.number.toLowerCase()) ||
+          liveSectionsMap.get(pureNum.toLowerCase()) ||
           sec.heading ||
           `${secNumberStr} of ${act.short_title}.`;
         newOutlineRecords.push({
@@ -1737,7 +1806,7 @@ class IndiaCodeService {
           sectionType: act.unit === "article" ? "article" : "section",
           sectionNumber: secNumberStr,
           sectionNumeric: secNumeric,
-          title: sec.heading || `Provision ${sec.number}`,
+          title: this.truncate(sec.heading || `Provision ${pureNum}`, 500),
           slug: secSlug,
           content: fullContent,
           bailableStatus: "not_applicable",
@@ -1754,15 +1823,20 @@ class IndiaCodeService {
       console.log(`  📋 Fast outline-inserting ${newOutlineRecords.length} sections into DB...`);
       for (let i = 0; i < newOutlineRecords.length; i += 50) {
         const chunk = newOutlineRecords.slice(i, i + 50);
-        await db.insert(bareActSections).values(chunk);
+        await db.insert(bareActSections).values(chunk).onConflictDoNothing();
       }
     }
 
-    const totalSectionsInDb = existingSections.length + newOutlineRecords.length;
+    const [{ actualSectionCount }] = await db
+      .select({ actualSectionCount: count(bareActSections.id) })
+      .from(bareActSections)
+      .where(eq(bareActSections.actId, actId));
+
+    const totalSectionsInDb = Number(actualSectionCount || 0);
     await db
       .update(bareActs)
       .set({
-        totalSections: Math.max(act.section_count || 0, totalSectionsInDb),
+        totalSections: totalSectionsInDb,
       })
       .where(eq(bareActs.id, actId));
 
@@ -1976,12 +2050,17 @@ class IndiaCodeService {
     }
 
     const dbRows = await db
-      .select({ slug: bareActs.slug, totalSections: bareActs.totalSections })
-      .from(bareActs);
+      .select({
+        slug: bareActs.slug,
+        actualSectionCount: count(bareActSections.id),
+      })
+      .from(bareActs)
+      .leftJoin(bareActSections, eq(bareActs.id, bareActSections.actId))
+      .groupBy(bareActs.id, bareActs.slug);
 
     const installedWithSections = new Set(
       dbRows
-        .filter((r) => Number(r.totalSections || 0) > 0)
+        .filter((r) => Number(r.actualSectionCount || 0) > 0)
         .map((r) => r.slug.toLowerCase().trim())
     );
 

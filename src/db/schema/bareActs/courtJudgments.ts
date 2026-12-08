@@ -46,9 +46,13 @@ export const courtJudgments = pgTable(
   },
   (table) => [
     index("court_judgments_court_level_idx").on(table.courtLevel),
+    index("court_judgments_court_idx").on(table.court),
     index("court_judgments_year_idx").on(table.year),
     index("court_judgments_citation_idx").on(table.citation),
     index("court_judgments_neutral_citation_idx").on(table.neutralCitation),
+    index("court_judgments_cnr_idx").on(table.cnr),
+    index("court_judgments_created_at_idx").on(table.createdAt),
+    index("court_judgments_court_court_level_idx").on(table.court, table.courtLevel),
   ]
 );
 

@@ -114,6 +114,12 @@ router.post("/bare-acts/indiacode/import-all", adminAuth, adminPermissionGuard("
 router.get("/bare-acts/indiacode/import-all/status", adminAuth, adminPermissionGuard("admin.bare_acts.read"), adminBareActController.getBulkIngestStatus);
 router.post("/bare-acts/indiacode/import-all/cancel", adminAuth, adminPermissionGuard("admin.bare_acts.manage"), adminBareActController.cancelBulkIngest);
 
+// Open India Law (Hugging Face vaquill/open-india-law — Central + 36 States/UTs)
+router.get("/bare-acts/open-law/jurisdictions", adminAuth, adminPermissionGuard("admin.bare_acts.read"), adminBareActController.listOpenLawJurisdictions);
+router.post("/bare-acts/open-law/import", adminAuth, adminPermissionGuard("admin.bare_acts.manage"), adminBareActController.startOpenLawImport);
+router.get("/bare-acts/open-law/status", adminAuth, adminPermissionGuard("admin.bare_acts.read"), adminBareActController.getOpenLawImportStatus);
+router.post("/bare-acts/open-law/cancel", adminAuth, adminPermissionGuard("admin.bare_acts.manage"), adminBareActController.cancelOpenLawImport);
+
 router.get("/bare-acts", adminAuth, adminPermissionGuard("admin.bare_acts.read"), adminBareActController.getActs);
 router.get("/bare-acts/meta/slugs", adminAuth, adminPermissionGuard("admin.bare_acts.read"), adminBareActController.getActSlugs);
 router.get("/bare-acts/:id", adminAuth, adminPermissionGuard("admin.bare_acts.read"), adminBareActController.getActById);
@@ -146,6 +152,10 @@ router.put("/judgments/:id", adminAuth, adminPermissionGuard("admin.bare_acts.ma
 router.delete("/judgments/:id", adminAuth, adminPermissionGuard("admin.bare_acts.manage"), adminJudgmentController.deleteJudgment);
 router.post("/judgments/seed-landmark", adminAuth, adminPermissionGuard("admin.bare_acts.manage"), adminJudgmentController.seedLandmarkJudgments);
 router.post("/judgments/import-ecourts", adminAuth, adminPermissionGuard("admin.bare_acts.manage"), adminJudgmentController.importFromEcourts);
+router.get("/judgments/open-law/courts", adminAuth, adminPermissionGuard("admin.bare_acts.read"), adminJudgmentController.listOpenLawCourts);
+router.post("/judgments/open-law/import", adminAuth, adminPermissionGuard("admin.bare_acts.manage"), adminJudgmentController.startOpenLawJudgmentImport);
+router.get("/judgments/open-law/status", adminAuth, adminPermissionGuard("admin.bare_acts.read"), adminJudgmentController.getOpenLawJudgmentImportStatus);
+router.post("/judgments/open-law/cancel", adminAuth, adminPermissionGuard("admin.bare_acts.manage"), adminJudgmentController.cancelOpenLawJudgmentImport);
 
 /* =========================================================================
    STALLED CASES INTELLIGENCE & BUSINESS LEADS (Super Admin / BD Access)

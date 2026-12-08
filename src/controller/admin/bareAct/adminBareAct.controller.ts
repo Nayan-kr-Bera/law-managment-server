@@ -1,6 +1,7 @@
 import { NextFunction, Request, Response } from "express";
 import bareActService from "../../../services/bareAct.service.js";
 import indiaCodeService from "../../../services/indiaCode.service.js";
+import openIndiaLawService from "../../../services/openIndiaLaw.service.js";
 import {
   bulkImportBareActSchema,
   createBareActSchema,
@@ -398,6 +399,52 @@ export const adminBareActController = {
       return res
         .status(200)
         .json(ResponseHandler(200, "Bulk ingestion cancellation requested", status));
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  async listOpenLawJurisdictions(_req: Request, res: Response, next: NextFunction) {
+    try {
+      const data = await openIndiaLawService.listJurisdictions();
+      return res
+        .status(200)
+        .json(ResponseHandler(200, "Open India Law jurisdictions fetched", data));
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  async startOpenLawImport(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { jurisdictions } = (req.body || {}) as { jurisdictions?: string[] };
+      const adminUserId = req.adminUser?.userId || req.user?.userId;
+      const status = await openIndiaLawService.startImport(jurisdictions, adminUserId);
+      return res
+        .status(202)
+        .json(ResponseHandler(202, "Open India Law ingestion started", status));
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  async getOpenLawImportStatus(_req: Request, res: Response, next: NextFunction) {
+    try {
+      const status = openIndiaLawService.getImportStatus();
+      return res
+        .status(200)
+        .json(ResponseHandler(200, "Open India Law import status fetched", status));
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  async cancelOpenLawImport(_req: Request, res: Response, next: NextFunction) {
+    try {
+      const status = openIndiaLawService.cancelImport();
+      return res
+        .status(200)
+        .json(ResponseHandler(200, "Open India Law import cancellation requested", status));
     } catch (error) {
       return next(error);
     }

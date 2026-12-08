@@ -16,7 +16,15 @@ import {
   type IJudgmentSessionMessage,
 } from "../../db/schema/index.js";
 import { and, desc, eq, gt, ilike, lte, or, sql } from "drizzle-orm";
+import {
+  OPEN_INDIA_LAW_COURTS,
+} from "../../services/openIndiaLawJudgments.service.js";
 import CustomErrorHandler from "../../utils/customErrorHandler.js";
+import {
+  COURT_MATCH_ALIASES,
+  getCachedJudgmentAggregates,
+  matchCourtCount,
+} from "../../utils/judgmentStatsCache.js";
 import razorpayService from "../../services/razorpay.service.js";
 import ResponseHandler from "../../utils/responseHandler.js";
 import { config } from "../../config/index.js";
@@ -99,11 +107,42 @@ const judgmentAiController = {
     }
   },
 
+  async getCourtFilters(_req: Request, res: Response, next: NextFunction) {
+    try {
+      const agg = await getCachedJudgmentAggregates();
+
+      const highCourts = OPEN_INDIA_LAW_COURTS.filter((c) => c.courtLevel === "high_court")
+        .map((c) => ({
+          key: c.key,
+          label: c.label,
+          count: matchCourtCount(agg.courtCountMap, c.key, c.label),
+        }))
+        .filter((c) => c.count > 0)
+        .sort((a, b) => b.count - a.count);
+
+      return res.status(200).json({
+        success: true,
+        data: {
+          total: agg.total,
+          supremeCourtCount: agg.supremeCourtCount,
+          highCourtsTotal: agg.highCourtsTotal,
+          highCourts,
+          years: agg.years,
+        },
+      });
+    } catch (err) {
+      console.error("[judgmentAiController.getCourtFilters] Error:", err);
+      return next(CustomErrorHandler.serverError("Failed to fetch court filters"));
+    }
+  },
+
   async getJudgments(req: Request, res: Response, next: NextFunction) {
     try {
       const {
         q,
         courtLevel,
+        court,
+        year,
         page = "1",
         limit = "12",
       } = req.query as Record<string, string | undefined>;
@@ -113,43 +152,80 @@ const judgmentAiController = {
       const offset = (pageNum - 1) * limitNum;
 
       const conditions = [];
+      const hasSearch = Boolean(q && q.trim());
+      const hasCourtLevel = Boolean(courtLevel && courtLevel !== "all");
+      const hasCourt = Boolean(court && court.trim() && court !== "all");
+      let parsedYear: number | null = null;
 
-      if (q && q.trim()) {
-        const pattern = `%${q.trim()}%`;
+      if (hasSearch) {
+        const cleanQ = q!.trim();
+        const pattern = `%${cleanQ}%`;
+        // Use GIN pg_trgm indexed columns (and partial IS NOT NULL predicates so Postgres uses BitmapOr index scan!)
+        if (/\d/.test(cleanQ)) {
+          conditions.push(
+            or(
+              ilike(courtJudgments.title, pattern),
+              sql`(${courtJudgments.neutralCitation} IS NOT NULL AND ${courtJudgments.neutralCitation} ILIKE ${pattern})`,
+              sql`(${courtJudgments.citation} IS NOT NULL AND ${courtJudgments.citation} ILIKE ${pattern})`
+            )
+          );
+        } else {
+          conditions.push(ilike(courtJudgments.title, pattern));
+        }
+      }
+
+      if (hasCourtLevel) {
+        conditions.push(eq(courtJudgments.courtLevel, courtLevel!));
+      }
+
+      if (hasCourt) {
+        const cleanCourtKey = court!.trim().toLowerCase();
+        const tokens = COURT_MATCH_ALIASES[cleanCourtKey] || [cleanCourtKey.replace(/-/g, " ")];
         conditions.push(
-          or(
-            ilike(courtJudgments.title, pattern),
-            ilike(courtJudgments.neutralCitation, pattern),
-            ilike(courtJudgments.citation, pattern),
-            ilike(courtJudgments.equivalentCitations, pattern),
-            ilike(courtJudgments.actSection, pattern),
-            ilike(courtJudgments.court, pattern),
-            ilike(courtJudgments.summary, pattern)
-          )
+          or(...tokens.map((tok) => ilike(courtJudgments.court, `%${tok}%`)))
         );
       }
 
-      if (courtLevel && courtLevel !== "all") {
-        conditions.push(eq(courtJudgments.courtLevel, courtLevel));
+      if (year && year.trim() && year !== "all") {
+        const y = parseInt(year.trim(), 10);
+        if (!Number.isNaN(y)) {
+          parsedYear = y;
+          conditions.push(eq(courtJudgments.year, y));
+        }
       }
 
       const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
-      const [list, totalCountResult] = await Promise.all([
+      // Fast-path count from cached aggregates when no keyword/year filter is active
+      const canUseCachedCount = !hasSearch && parsedYear === null;
+
+      const [list, total] = await Promise.all([
         db
           .select()
           .from(courtJudgments)
           .where(whereClause)
-          .orderBy(desc(courtJudgments.year), desc(courtJudgments.createdAt))
+          .orderBy(sql`${courtJudgments.year} DESC NULLS LAST`, desc(courtJudgments.createdAt))
           .limit(limitNum)
           .offset(offset),
-        db
-          .select({ count: sql<number>`cast(count(*) as integer)` })
-          .from(courtJudgments)
-          .where(whereClause),
+        canUseCachedCount
+          ? getCachedJudgmentAggregates().then((agg) => {
+              if (hasCourt) {
+                return matchCourtCount(agg.courtCountMap, court!);
+              }
+              if (hasCourtLevel) {
+                if (courtLevel === "supreme_court") return agg.supremeCourtCount;
+                if (courtLevel === "high_court") return agg.highCourtsTotal;
+                if (courtLevel === "tribunal") return agg.tribunalTotal;
+              }
+              return agg.total;
+            })
+          : db
+              .select({ count: sql<number>`cast(count(*) as integer)` })
+              .from(courtJudgments)
+              .where(whereClause)
+              .then((r) => r[0]?.count || 0),
       ]);
 
-      const total = totalCountResult[0]?.count || 0;
       const totalPages = Math.ceil(total / limitNum);
 
       return res.status(200).json({
@@ -592,7 +668,17 @@ const judgmentAiController = {
       }
 
       const cleanQuery = q.trim();
+      // Normalize bracketed neutral citations e.g. "[2014] INSC 463" -> "2014 INSC 463"
+      const normalizedSpaces = cleanQuery
+        .replace(/^\[(\d{4})\]/, "$1")
+        .replace(/[_]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      const underscoreVariant = normalizedSpaces.replace(/\s+/g, "_");
+
       const pattern = `%${cleanQuery}%`;
+      const normalizedPattern = `%${normalizedSpaces}%`;
+      const exactCnrUpper = underscoreVariant.toUpperCase();
 
       const results = await db
         .select({
@@ -608,21 +694,29 @@ const judgmentAiController = {
           year: courtJudgments.year,
           bench: courtJudgments.bench,
           benchStrength: courtJudgments.benchStrength,
+          petitioner: courtJudgments.petitioner,
+          respondent: courtJudgments.respondent,
           actSection: courtJudgments.actSection,
           ratioDecidendi: courtJudgments.ratioDecidendi,
+          summary: courtJudgments.summary,
+          fullText: courtJudgments.fullText,
+          cnr: courtJudgments.cnr,
           url: courtJudgments.url,
           isFeatured: courtJudgments.isFeatured,
         })
         .from(courtJudgments)
         .where(
           or(
-            ilike(courtJudgments.neutralCitation, pattern),
-            ilike(courtJudgments.citation, pattern),
-            ilike(courtJudgments.equivalentCitations, pattern),
+            sql`(${courtJudgments.neutralCitation} IS NOT NULL AND ${courtJudgments.neutralCitation} ILIKE ${normalizedPattern})`,
+            eq(courtJudgments.cnr, exactCnrUpper),
+            sql`(${courtJudgments.citation} IS NOT NULL AND ${courtJudgments.citation} ILIKE ${pattern})`,
             ilike(courtJudgments.title, pattern)
           )
         )
-        .orderBy(desc(courtJudgments.year))
+        .orderBy(
+          sql`CASE WHEN ${courtJudgments.neutralCitation} IS NOT NULL THEN 0 ELSE 1 END`,
+          sql`${courtJudgments.year} DESC NULLS LAST`
+        )
         .limit(8);
 
       return res.status(200).json(
