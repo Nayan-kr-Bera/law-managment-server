@@ -26,6 +26,7 @@ export { default as clientProfiles } from "./clients/clientProfiles.js";
 export { default as clientPushTokens } from "./clients/clientPushTokens.js";
 export { default as clientConsents } from "./clients/clientConsents.js";
 export { default as clientLedger } from "./clients/clientLedger.js";
+export { default as clientEmailOtp, clientEmailOtpRelations } from "./clients/clientEmailOtp.js";
 
 // Advocates
 

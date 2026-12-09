@@ -1,5 +1,6 @@
 import { Router } from "express";
 import clientAuthController from "../controller/auth/clientLogin.controller.js";
+import clientForgotPasswordController from "../controller/auth/clientForgotPassword.controller.js";
 import clientPortalController from "../controller/clientPortal/clientPortal.controller.js";
 import clientAuth from "../middleware/clientAuth.js";
 import { verifyClientPortalCaseAccess } from "../middleware/tenantResourceGuard.js";
@@ -27,6 +28,11 @@ router.get("/profiles", clientAuth, clientAuthController.getProfiles);
 
 /** Refresh portal token */
 router.post("/auth/refresh-token", clientPortalController.refreshToken);
+
+/** Forgot Password (Isolated Email OTP Verification Flow) */
+router.post("/auth/forgot-password/send-otp", clientForgotPasswordController.sendOtp);
+router.post("/auth/forgot-password/verify-otp", clientForgotPasswordController.verifyOtp);
+router.post("/auth/forgot-password/reset-password", clientForgotPasswordController.resetPassword);
 
 // NOTE: self-registration is intentionally not supported.
 // Clients are always added by a law firm first (via admin panel).
