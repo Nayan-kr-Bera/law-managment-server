@@ -20,7 +20,10 @@ import {
 } from "../../db/schema/index.js";
 import {
   assignCasesSchema,
+  createAdvocateSchema,
+  formatZodAdvocateError,
   reassignCasesSchema,
+  updateAdvocateSchema,
 } from "../../validators/advocate.validator.js";
 import CustomErrorHandler from "../../utils/customErrorHandler.js";
 import advocateEmailService from "../../services/advocateEmail.service.js";
@@ -140,6 +143,16 @@ const advocatesController = {
   },
   async createAdvocate(req: Request, res: Response, next: NextFunction) {
     try {
+      const parsed = createAdvocateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        const { message, errors } = formatZodAdvocateError(parsed.error);
+        return res.status(400).json({
+          success: false,
+          message,
+          errors,
+        });
+      }
+
       const {
         name,
         email,
@@ -151,7 +164,7 @@ const advocatesController = {
         barCouncil,
         designation,
         practiceArea,
-      } = req.body;
+      } = parsed.data;
 
       const tenantId = req.user.tenantId;
 
@@ -160,15 +173,25 @@ const advocatesController = {
       });
 
       if (existingEmail) {
-        throw new Error("Email already exists");
+        return res.status(400).json({
+          success: false,
+          message: "Email already exists",
+          errors: { email: "This email address is already registered." },
+        });
       }
 
-      const existingPhone = await db.query.user.findFirst({
-        where: eq(users.phone, phone),
-      });
+      if (phone) {
+        const existingPhone = await db.query.user.findFirst({
+          where: eq(users.phone, phone),
+        });
 
-      if (existingPhone) {
-        throw new Error("Phone already exists");
+        if (existingPhone) {
+          return res.status(400).json({
+            success: false,
+            message: "Phone number already exists",
+            errors: { phone: "This mobile number is already registered." },
+          });
+        }
       }
 
       const office = await db.query.offices.findFirst({
@@ -176,9 +199,11 @@ const advocatesController = {
       });
 
       if (!office) {
-        throw new Error(
-          "Invalid office or office does not belong to this tenant",
-        );
+        return res.status(400).json({
+          success: false,
+          message: "Invalid office or office does not belong to this tenant",
+          errors: { officeId: "Please select a valid office." },
+        });
       }
 
       const role = await db.query.roles.findFirst({
@@ -186,7 +211,11 @@ const advocatesController = {
       });
 
       if (!role) {
-        throw new Error("Invalid role");
+        return res.status(400).json({
+          success: false,
+          message: "Invalid role",
+          errors: { roleId: "Please select a valid role." },
+        });
       }
 
       if (role.isSystemRole || role.slug === "tenant_admin" || role.tenantId !== tenantId) {
@@ -273,6 +302,16 @@ const advocatesController = {
     try {
       const { id } = req.params;
 
+      const parsed = updateAdvocateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        const { message, errors } = formatZodAdvocateError(parsed.error);
+        return res.status(400).json({
+          success: false,
+          message,
+          errors,
+        });
+      }
+
       const {
         name,
         email,
@@ -283,7 +322,7 @@ const advocatesController = {
         barCouncil,
         designation,
         practiceArea,
-      } = req.body;
+      } = parsed.data;
 
       const advocate = await db.query.advocates.findFirst({
         where: eq(advocates.id, id),

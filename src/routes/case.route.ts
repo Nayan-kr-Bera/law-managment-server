@@ -4,11 +4,12 @@ import caseController from "../controller/case/case.controller.js";
 import caseImportController from "../controller/case/caseImport.controller.js";
 import officeGuard from "../middleware/officeGuard.js";
 import { permissionGuard } from "../middleware/permission.js";
+import { verifyTenantResourceOwnership } from "../middleware/tenantResourceGuard.js";
 import { upload } from "../middleware/upload.js";
 const router = express.Router();
 
 router.get("/", auth, officeGuard, permissionGuard("case.read"), caseController.getCases);
-router.post("/", auth, officeGuard, permissionGuard("case.create"), caseController.createCase);
+router.post("/", auth, officeGuard, permissionGuard("case.create"), verifyTenantResourceOwnership, caseController.createCase);
 router.post(
   "/import-excel",
   auth,

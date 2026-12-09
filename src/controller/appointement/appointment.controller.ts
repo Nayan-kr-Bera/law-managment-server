@@ -11,6 +11,10 @@ import {
 } from "../../db/schema/index.js";
 
 import CustomErrorHandler from "../../utils/customErrorHandler.js";
+import {
+  applyClientProfileOverride,
+  buildTenantProfileMap,
+} from "../../utils/tenantClientProfile.js";
 import appointmentEmailService, {
   appointmentCancellationEmailService,
 } from "../../services/appointmentEmail.service.js";
@@ -85,19 +89,24 @@ const appointmentController = {
 
       let clientData;
       if (clientId) {
-        clientData = await db.query.clients.findFirst({
-          where: eq(clients.id, clientId),
-          columns: {
-            id: true,
-            firstName: true,
-            lastName: true,
-            email: true,
-          },
-        });
+        const [rawClient, profileMap] = await Promise.all([
+          db.query.clients.findFirst({
+            where: eq(clients.id, clientId),
+            columns: {
+              id: true,
+              firstName: true,
+              lastName: true,
+              email: true,
+            },
+          }),
+          buildTenantProfileMap(tenantId, [clientId]),
+        ]);
 
-        if (!clientData) {
-          return next(CustomErrorHandler.notFound("Client not found"));
+        const tenantProfile = profileMap.get(clientId);
+        if (!rawClient || !tenantProfile) {
+          return next(CustomErrorHandler.notFound("Client not found in your chamber"));
         }
+        clientData = applyClientProfileOverride(rawClient, tenantProfile);
       }
 
       const clientName =
@@ -303,6 +312,21 @@ const appointmentController = {
         offset,
       });
 
+      if (appointmentData.length > 0) {
+        const profileMap = await buildTenantProfileMap(
+          tenantId,
+          appointmentData.map((a) => a.clientId),
+        );
+        for (const appt of appointmentData) {
+          if (appt.client && appt.clientId) {
+            appt.client = applyClientProfileOverride(
+              appt.client,
+              profileMap.get(appt.clientId),
+            );
+          }
+        }
+      }
+
       const totalResult = await db
         .select({
           count: count(),
@@ -396,6 +420,16 @@ const appointmentController = {
         return next(CustomErrorHandler.notFound("Appointment not found"));
       }
 
+      if (appointment.client && appointment.clientId) {
+        const profileMap = await buildTenantProfileMap(tenantId, [
+          appointment.clientId,
+        ]);
+        appointment.client = applyClientProfileOverride(
+          appointment.client,
+          profileMap.get(appointment.clientId),
+        );
+      }
+
       return res.status(200).json({
         success: true,
         data: appointment,
@@ -478,19 +512,24 @@ const appointmentController = {
 
       let clientData;
       if (finalClientId) {
-        clientData = await db.query.clients.findFirst({
-          where: eq(clients.id, finalClientId),
-          columns: {
-            id: true,
-            firstName: true,
-            lastName: true,
-            email: true,
-          },
-        });
+        const [rawClient, profileMap] = await Promise.all([
+          db.query.clients.findFirst({
+            where: eq(clients.id, finalClientId),
+            columns: {
+              id: true,
+              firstName: true,
+              lastName: true,
+              email: true,
+            },
+          }),
+          buildTenantProfileMap(tenantId, [finalClientId]),
+        ]);
 
-        if (!clientData) {
-          return next(CustomErrorHandler.notFound("Client not found"));
+        const tenantProfile = profileMap.get(finalClientId);
+        if (!rawClient || !tenantProfile) {
+          return next(CustomErrorHandler.notFound("Client not found in your chamber"));
         }
+        clientData = applyClientProfileOverride(rawClient, tenantProfile);
       }
 
       const finalCaseId =

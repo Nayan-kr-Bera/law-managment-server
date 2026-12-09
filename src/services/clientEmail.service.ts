@@ -153,4 +153,91 @@ export const clientEmailService = async ({
   }
 };
 
+export interface ChamberLinkedEmailParams {
+  clientName: string;
+  clientEmail: string;
+  firmName?: string;
+  officeName?: string;
+  loginUrl?: string;
+}
+
+export const sendChamberLinkedClientEmail = async ({
+  clientName,
+  clientEmail,
+  firmName,
+  officeName,
+  loginUrl,
+}: ChamberLinkedEmailParams): Promise<{ success: boolean }> => {
+  try {
+    const transporter = createTransporter();
+
+    const basePortalUrl =
+      config.ORIGIN_CLIENT || "https://law-managment-clint-portal.vercel.app";
+    const resolvedLoginUrl = (loginUrl || basePortalUrl).replace(/\/$/, "");
+    const chamberDisplay = [firmName, officeName].filter(Boolean).join(" — ") || "A Law Chamber";
+
+    const badgeHtml = `<span style="display:inline-block;background-color:#eef2ff;color:#4338ca;font-size:11px;font-weight:700;padding:4px 12px;border-radius:20px;text-transform:uppercase;letter-spacing:0.6px;border:1px solid #c7d2fe;">New Chamber Linked</span>`;
+
+    const bodyHtml = `
+      <p style="margin:0 0 12px;color:#0f172a;font-size:15px;">
+        Dear <strong>${escapeHtml(clientName)}</strong>,
+      </p>
+      <p style="margin:0 0 22px;color:#475569;font-size:14px;line-height:1.6;">
+        <strong>${escapeHtml(chamberDisplay)}</strong> has added your existing <strong>Client Portal</strong> account (${escapeHtml(clientEmail)}) as a client. You can sign in using your <strong>existing email and password</strong> and switch between chambers anytime from your portal workspace switcher.
+      </p>
+
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;margin-bottom:24px;">
+        <tr>
+          <td style="padding:16px 20px;">
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+              <tr>
+                <td style="padding:7px 0;color:#64748b;font-size:13px;width:130px;border-bottom:1px solid #f1f5f9;">Law Chamber</td>
+                <td style="padding:7px 0;color:#0f172a;font-size:13px;font-weight:700;border-bottom:1px solid #f1f5f9;">${escapeHtml(chamberDisplay)}</td>
+              </tr>
+              <tr>
+                <td style="padding:7px 0;color:#64748b;font-size:13px;border-bottom:1px solid #f1f5f9;">Login Email</td>
+                <td style="padding:7px 0;color:#0f172a;font-size:13px;font-weight:700;border-bottom:1px solid #f1f5f9;">${escapeHtml(clientEmail)}</td>
+              </tr>
+              <tr>
+                <td style="padding:7px 0;color:#64748b;font-size:13px;">Password</td>
+                <td style="padding:7px 0;color:#475569;font-size:13px;">Use your existing Client Portal password</td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+      </table>
+
+      <div style="text-align:center;margin:24px 0;">
+        <a href="${escapeHtml(resolvedLoginUrl)}" style="display:inline-block;background-color:#0f172a;color:#ffffff;text-decoration:none;padding:13px 32px;border-radius:8px;font-size:14px;font-weight:600;">
+          Open Client Portal &rarr;
+        </a>
+      </div>
+    `;
+
+    const html = buildMiLawEmailHtml({
+      documentTitle: `${firmName || "Law Chamber"} Linked to Your Client Portal`,
+      brandSubtitle: firmName || "Client Portal Services",
+      badgeHtml,
+      heading: "New Chamber Linked to Your Account",
+      subheading: "View your legal matters, hearing dates, and updates in one place",
+      bodyHtml,
+      footerReason: "Automated Client Portal Chamber Association Notification",
+      firmName,
+    });
+
+    await transporter.sendMail({
+      from: `"${firmName || config.APP_NAME || "MI Law"}" <${config.SMTP_MAIL}>`,
+      to: clientEmail,
+      subject: `${firmName || "A Law Chamber"} added you on Client Portal`,
+      html,
+      attachments: getMiLawLogoAttachments(),
+    });
+
+    return { success: true };
+  } catch (error) {
+    console.error("Chamber linked client email send failed:", error);
+    return { success: false };
+  }
+};
+
 export default clientEmailService;

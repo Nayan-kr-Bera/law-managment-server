@@ -1345,14 +1345,21 @@ const caseActionController = {
           clientId: clients.id,
           firstName: clients.firstName,
           lastName: clients.lastName,
-          companyName: clients.companyName,
+          companyName: clientProfiles.companyName,
           email: clients.email,
-          phone: clients.phone,
+          phone: clientProfiles.phone,
           role: caseClients.role,
         })
         .from(caseClients)
         .innerJoin(clients, eq(caseClients.clientId, clients.id))
-        .where(inArray(caseClients.caseId, uniqueCaseIds));
+        .leftJoin(
+          clientProfiles,
+          and(
+            eq(clientProfiles.identityId, clients.id),
+            eq(clientProfiles.tenantId, tenantId),
+          ),
+        )
+        .where(inArray(caseClients.caseId, tenantCases.map((c) => c.id)));
 
       // Group clients by case
       const casesWithClients = tenantCases.map((c) => {
@@ -1439,14 +1446,21 @@ const caseActionController = {
           clientId: clients.id,
           firstName: clients.firstName,
           lastName: clients.lastName,
-          companyName: clients.companyName,
+          companyName: clientProfiles.companyName,
           email: clients.email,
-          phone: clients.phone,
+          phone: clientProfiles.phone,
           role: caseClients.role,
         })
         .from(caseClients)
         .innerJoin(clients, eq(caseClients.clientId, clients.id))
-        .where(inArray(caseClients.caseId, uniqueCaseIds));
+        .leftJoin(
+          clientProfiles,
+          and(
+            eq(clientProfiles.identityId, clients.id),
+            eq(clientProfiles.tenantId, tenantId),
+          ),
+        )
+        .where(inArray(caseClients.caseId, tenantCases.map((c) => c.id)));
 
       const clientsWithEmail = linkedClients.filter(
         (cl): cl is typeof cl & { email: string } => !!cl.email && cl.email.trim().length > 0

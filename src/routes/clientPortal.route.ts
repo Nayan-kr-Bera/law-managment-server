@@ -2,6 +2,7 @@ import { Router } from "express";
 import clientAuthController from "../controller/auth/clientLogin.controller.js";
 import clientPortalController from "../controller/clientPortal/clientPortal.controller.js";
 import clientAuth from "../middleware/clientAuth.js";
+import { verifyClientPortalCaseAccess } from "../middleware/tenantResourceGuard.js";
 import { upload } from "../middleware/upload.js";
 import caseDocumentController from "../controller/documents/documents.controller.js";
 
@@ -62,7 +63,7 @@ router.delete("/profile/avatar", clientAuth, clientPortalController.removeAvatar
 router.post("/change-password", clientAuth, clientPortalController.changePassword);
 
 router.get("/appointments", clientAuth, clientPortalController.getAppointments);
-router.post("/appointments", clientAuth, clientPortalController.createAppointment);
+router.post("/appointments", clientAuth, verifyClientPortalCaseAccess, clientPortalController.createAppointment);
 router.patch("/appointments/:id/cancel", clientAuth, clientPortalController.cancelAppointment);
 
 router.get("/notifications/stream", clientAuth, clientPortalController.streamNotifications);

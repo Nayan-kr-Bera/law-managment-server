@@ -48,9 +48,23 @@ const clientProfiles = pgTable(
     }),
 
     /**
-     * Firm-specific overrides — the law firm may store a different
-     * company name or notes than the global identity.
+     * Firm-specific overrides — each chamber can customize the client's
+     * contact details, company name, or notes without affecting other chambers.
      */
+    firstName: varchar("first_name", { length: 255 }),
+
+    lastName: varchar("last_name", { length: 255 }),
+
+    phone: varchar("phone", { length: 20 }),
+
+    address: varchar("address", { length: 500 }),
+
+    city: varchar("city", { length: 100 }),
+
+    state: varchar("state", { length: 100 }),
+
+    country: varchar("country", { length: 100 }),
+
     companyName: varchar("company_name", { length: 255 }),
 
     notes: text("notes"),

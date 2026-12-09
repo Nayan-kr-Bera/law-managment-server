@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import bcrypt from "bcrypt";
 import db from "../../db/index.js";
-import { eq, and } from "drizzle-orm";
+import { eq, and, sql } from "drizzle-orm";
 import { clients, clientProfiles } from "../../db/schema/index.js";
 import JwtService from "../../utils/jwtServices.js";
 import { IClientJwtPayload } from "../../@types/payload.types.js";
@@ -37,8 +37,10 @@ const clientAuthController = {
         });
       }
 
+      const cleanEmail = String(email).trim().toLowerCase();
+
       const client = await db.query.clients.findFirst({
-        where: eq(clients.email, email),
+        where: sql`LOWER(${clients.email}) = ${cleanEmail}`,
       });
 
       if (!client) {
@@ -141,6 +143,8 @@ const clientAuthController = {
         officeId: activeProfile.officeId,
         user: {
           ...baseUser,
+          companyName: identity.companyName || activeProfile.companyName || "",
+          phone: identity.phone || activeProfile.phone || "",
           profileId: activeProfile.id,
           tenantId: activeProfile.tenantId,
           officeId: activeProfile.officeId,
@@ -222,8 +226,8 @@ const clientAuthController = {
           email: identity?.email ?? decoded.email,
           firstName: identity?.firstName ?? "",
           lastName: identity?.lastName ?? "",
-          companyName: profile.companyName ?? identity?.companyName ?? "",
-          phone: identity?.phone ?? "",
+          companyName: identity?.companyName || profile.companyName || "",
+          phone: identity?.phone || profile.phone || "",
           avatar: identity?.avatar ?? null,
           profileId: profile.id,
           tenantId: profile.tenantId,
@@ -245,7 +249,10 @@ const clientAuthController = {
       }
 
       const profiles = await db.query.clientProfiles.findMany({
-        where: eq(clientProfiles.identityId, clientId),
+        where: and(
+          eq(clientProfiles.identityId, clientId),
+          eq(clientProfiles.status, "active")
+        ),
         with: { tenant: true, office: true },
       });
 
@@ -353,8 +360,8 @@ const clientAuthController = {
           email: identity?.email ?? req.clientUser?.email,
           firstName: identity?.firstName ?? "",
           lastName: identity?.lastName ?? "",
-          companyName: profile.companyName ?? identity?.companyName ?? "",
-          phone: identity?.phone ?? "",
+          companyName: identity?.companyName || profile.companyName || "",
+          phone: identity?.phone || profile.phone || "",
           avatar: identity?.avatar ?? null,
           profileId: profile.id,
           tenantId: profile.tenantId,

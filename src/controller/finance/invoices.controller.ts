@@ -5,10 +5,15 @@ import invoices from "../../db/schema/finance/invoices.js";
 import invoiceItems from "../../db/schema/finance/invoiceItems.js";
 import payments from "../../db/schema/finance/payments.js";
 import clientLedger from "../../db/schema/clients/clientLedger.js";
+import clientProfiles from "../../db/schema/clients/clientProfiles.js";
 import clients from "../../db/schema/clients/clients.js";
 import cases from "../../db/schema/caseMangment/cases.js";
 import CustomErrorHandler from "../../utils/customErrorHandler.js";
 import ResponseHandler from "../../utils/responseHandler.js";
+import {
+  applyClientProfileOverride,
+  buildTenantProfileMap,
+} from "../../utils/tenantClientProfile.js";
 
 interface InvoiceLineItemInput {
   description?: string;
@@ -46,7 +51,16 @@ export const invoicesController = {
         orderBy: [desc(invoices.createdAt)],
       });
 
+      const profileMap = await buildTenantProfileMap(
+        tenantId,
+        invList.map((inv) => inv.clientId),
+      );
+
       const formatted = invList.map((inv) => {
+        const resolvedClient = applyClientProfileOverride(
+          inv.client,
+          inv.clientId ? profileMap.get(inv.clientId) : undefined,
+        );
         const total = Number(inv.total) || 0;
         const totalPaid = (inv.payments || []).reduce(
           (sum, p) => sum + (Number(p.amount) || 0),
@@ -73,10 +87,10 @@ export const invoicesController = {
           officePhone: inv.office?.phone || inv.tenant?.organisationPhone || "",
           officeEmail: inv.office?.email || inv.tenant?.organisationEmail || "",
           clientId: inv.clientId,
-          clientName: `${inv.client?.firstName || ""} ${inv.client?.lastName || ""}`.trim() || inv.client?.companyName || "Client",
-          clientContact: inv.client?.phone || "",
-          clientAddress: [inv.client?.address, inv.client?.city, inv.client?.state].filter(Boolean).join(", "),
-          clientEmail: inv.client?.email || "",
+          clientName: `${resolvedClient?.firstName || ""} ${resolvedClient?.lastName || ""}`.trim() || resolvedClient?.companyName || "Client",
+          clientContact: resolvedClient?.phone || "",
+          clientAddress: [resolvedClient?.address, resolvedClient?.city, resolvedClient?.state].filter(Boolean).join(", "),
+          clientEmail: resolvedClient?.email || "",
           clientPan: "",
           caseId: inv.caseId,
           caseNo: inv.case?.caseNumber || "",
@@ -128,6 +142,19 @@ export const invoicesController = {
         total,
         status = "sent",
       } = req.body;
+
+      if (clientId) {
+        await buildTenantProfileMap(tenantId, [clientId]);
+        const tenantClientProfile = await db.query.clientProfiles.findFirst({
+          where: and(
+            eq(clientProfiles.identityId, clientId),
+            eq(clientProfiles.tenantId, tenantId),
+          ),
+        });
+        if (!tenantClientProfile) {
+          return next(CustomErrorHandler.notFound("Client not found in your chamber"));
+        }
+      }
 
       const autoInvoiceNo =
         invoiceNo || `INV/${Date.now().toString().slice(-4)}/${new Date().getFullYear()}`;
@@ -444,7 +471,16 @@ export const invoicesController = {
         return true;
       });
 
+      const receiptProfileMap = await buildTenantProfileMap(
+        tenantId,
+        tenantPayments.map((p) => p.invoice?.clientId),
+      );
+
       const receipts = tenantPayments.map((p, idx) => {
+        const resolvedClient = applyClientProfileOverride(
+          p.invoice?.client,
+          p.invoice?.clientId ? receiptProfileMap.get(p.invoice.clientId) : undefined,
+        );
         const isTDS =
           p.paymentMethod?.toLowerCase().includes("tds") || false;
         const isOnline =
@@ -468,10 +504,10 @@ export const invoicesController = {
           paymentMode: p.paymentMethod || "Bank Transfer",
           type: isTDS ? "TDS" : "Receipt",
           description: p.paymentMethod ? (isTDS ? "TDS Deducted at Source" : `Payment via ${p.paymentMethod}`) : "Payment Received",
-          clientName: `${p.invoice?.client?.firstName || ""} ${p.invoice?.client?.lastName || ""}`.trim() || p.invoice?.client?.companyName || "Client",
-          clientEmail: p.invoice?.client?.email || "",
-          clientPhone: p.invoice?.client?.phone || "",
-          clientAddress: [p.invoice?.client?.address, p.invoice?.client?.city, p.invoice?.client?.state].filter(Boolean).join(", "),
+          clientName: `${resolvedClient?.firstName || ""} ${resolvedClient?.lastName || ""}`.trim() || resolvedClient?.companyName || "Client",
+          clientEmail: resolvedClient?.email || "",
+          clientPhone: resolvedClient?.phone || "",
+          clientAddress: [resolvedClient?.address, resolvedClient?.city, resolvedClient?.state].filter(Boolean).join(", "),
           tenantName: p.invoice?.tenant?.name || "Advocate Legal Chambers",
           tenantGst: p.invoice?.tenant?.gst || "",
           officeName: p.invoice?.office?.name || "Main Chamber",

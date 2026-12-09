@@ -1,4 +1,4 @@
-import { eq, ilike, or } from "drizzle-orm";
+import { eq, ilike, or, sql } from "drizzle-orm";
 import { asyncBufferFromUrl, parquetMetadataAsync, parquetReadObjects } from "hyparquet";
 import { compressors } from "hyparquet-compressors";
 import db from "../db/index.js";
@@ -135,6 +135,26 @@ class OpenIndiaLawJudgmentsService {
     errors: [],
   };
   private static cancelRequested = false;
+  private static cursorsTableEnsured = false;
+
+  private async ensureCursorsTable(): Promise<void> {
+    if (OpenIndiaLawJudgmentsService.cursorsTableEnsured) return;
+    await db.execute(sql`
+      CREATE TABLE IF NOT EXISTS "judgment_sync_cursors" (
+        "court_key" varchar(100) PRIMARY KEY NOT NULL,
+        "court_label" varchar(255) NOT NULL,
+        "total_rows" integer DEFAULT 0 NOT NULL,
+        "scanned_from_end" integer DEFAULT 0 NOT NULL,
+        "scanned_from_start" integer DEFAULT 0 NOT NULL,
+        "imported_count" integer DEFAULT 0 NOT NULL,
+        "fully_synced" boolean DEFAULT false NOT NULL,
+        "last_synced_at" timestamp,
+        "created_at" timestamp DEFAULT now() NOT NULL,
+        "updated_at" timestamp DEFAULT now()
+      )
+    `);
+    OpenIndiaLawJudgmentsService.cursorsTableEnsured = true;
+  }
 
   private getHfToken(): string {
     return (process.env.HF_TOKEN || process.env.HUGGINGFACE_TOKEN || "").trim();
@@ -217,6 +237,7 @@ class OpenIndiaLawJudgmentsService {
     totalDbJudgments: number;
     courts: IOpenLawCourtWithStats[];
   }> {
+    await this.ensureCursorsTable();
     const [agg, cursorRows] = await Promise.all([
       getCachedJudgmentAggregates(),
       db.select().from(judgmentSyncCursors),
@@ -298,6 +319,8 @@ class OpenIndiaLawJudgmentsService {
     if (targets.length === 0) {
       throw new AppError("No valid courts matched for judgment import.", 400);
     }
+
+    await this.ensureCursorsTable();
 
     OpenIndiaLawJudgmentsService.cancelRequested = false;
     OpenIndiaLawJudgmentsService.importStatus = {

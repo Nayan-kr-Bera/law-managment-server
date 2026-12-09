@@ -2,12 +2,15 @@ import { Router } from "express";
 import clientController from "../controller/client/client.controller.js";
 import auth from "../middleware/auth.js";
 import { permissionGuard } from "../middleware/permission.js";
+import { rateLimitClientEmailLookup } from "../middleware/tenantResourceGuard.js";
 
 const router = Router();
 
 router.get("/", auth, permissionGuard("client.read"), clientController.getClients);
 
 router.post("/", auth, permissionGuard("client.create"), clientController.createClient);
+
+router.get("/lookup-email", auth, permissionGuard("client.create"), rateLimitClientEmailLookup, clientController.lookupClientByEmail);
 
 router.get("/forform", auth, permissionGuard("client.read"), clientController.getclienForFrom);
 

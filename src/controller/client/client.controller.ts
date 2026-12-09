@@ -1,6 +1,6 @@
 import bcrypt from "bcrypt";
 import crypto from "crypto";
-import { and, desc, eq, ilike, inArray, isNotNull, or, sql, SQL } from "drizzle-orm";
+import { and, count, countDistinct, desc, eq, ilike, inArray, isNotNull, or, sql, SQL } from "drizzle-orm";
 import { NextFunction, Request, Response } from "express";
 import db from "../../db/index.js";
 import {
@@ -16,11 +16,23 @@ import {
   tenants,
 } from "../../db/schema/index.js";
 import CustomErrorHandler from "../../utils/customErrorHandler.js";
-import clientEmailService from "../../services/clientEmail.service.js";
+import clientEmailService, {
+  sendChamberLinkedClientEmail,
+} from "../../services/clientEmail.service.js";
 import {
   notifyClientAddedToCase,
   notifyClientRemovedFromCase,
 } from "../../services/caseAssignmentNotification.service.js";
+import {
+  cleanStrOrNull,
+  ensureClientProfilesReady,
+  resolveTenantOfficeId,
+} from "../../utils/tenantClientProfile.js";
+import {
+  createClientSchema,
+  formatZodClientError,
+  updateClientSchema,
+} from "../../validators/client.validator.js";
 
 function generateRandomClientPassword(): string {
   const upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -51,28 +63,120 @@ function generateRandomClientPassword(): string {
 }
 
 const clientController = {
-  async getClients(req: Request, res: Response, next: NextFunction) {
+  async lookupClientByEmail(req: Request, res: Response, next: NextFunction) {
     try {
+      await ensureClientProfilesReady();
       const tenantId = req.user?.tenantId;
       if (!tenantId) {
         return next(CustomErrorHandler.unAuthorized());
       }
-      const page = Number(req.query.page ?? 1);
-      const limit = Number(req.query.limit ?? 10);
-      const search = String(req.query.search ?? "").trim();
 
-      // Scope to this tenant's profiles — join identity through client_profiles
-      const profileFilters = [eq(clientProfiles.tenantId, tenantId)];
+      const rawEmail = String(req.query.email ?? "").trim().toLowerCase();
+
+      if (!rawEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+        return res.status(200).json({
+          success: true,
+          data: {
+            exists: false,
+            alreadyInThisFirm: false,
+            client: null,
+          },
+        });
+      }
+
+      const identity = await db.query.clients.findFirst({
+        where: sql`LOWER(${clients.email}) = ${rawEmail}`,
+      });
+
+      if (!identity) {
+        return res.status(200).json({
+          success: true,
+          data: {
+            exists: false,
+            alreadyInThisFirm: false,
+            client: null,
+          },
+        });
+      }
+
+      const existingProfile = await db.query.clientProfiles.findFirst({
+        where: and(
+          eq(clientProfiles.identityId, identity.id),
+          eq(clientProfiles.tenantId, tenantId),
+        ),
+      });
+
+      // Return global `clients` defaults when linking an existing account so the chamber can optionally
+      // click "Fill Existing Details" (or enter their own per-tenant phone/company/address in `client_profiles`).
+      return res.status(200).json({
+        success: true,
+        data: {
+          exists: true,
+          alreadyInThisFirm: Boolean(existingProfile),
+          client: existingProfile
+            ? {
+              id: identity.id,
+              profileId: existingProfile.id,
+              firstName: identity.firstName,
+              lastName: identity.lastName || "",
+              email: identity.email || rawEmail,
+              phone: existingProfile.phone || "",
+              companyName: existingProfile.companyName || "",
+              address: existingProfile.address || "",
+              city: existingProfile.city || "",
+              state: existingProfile.state || "",
+              country: existingProfile.country || "",
+            }
+            : {
+              id: identity.id,
+              profileId: null,
+              firstName: identity.firstName,
+              lastName: identity.lastName || "",
+              email: identity.email || rawEmail,
+              phone: identity.phone || "",
+              companyName: identity.companyName || "",
+              address: identity.address || "",
+              city: identity.city || "",
+              state: identity.state || "",
+              country: identity.country || "",
+            },
+        },
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  async getClients(req: Request, res: Response, next: NextFunction) {
+    try {
+      await ensureClientProfilesReady();
+      const tenantId = req.user?.tenantId;
+      if (!tenantId) {
+        return next(CustomErrorHandler.unAuthorized());
+      }
+      const page = Math.max(Number(req.query.page ?? 1) || 1, 1);
+      const limit = Math.min(Math.max(Number(req.query.limit ?? 10) || 10, 1), 100);
+      const search = String(req.query.search ?? "").trim();
+      const queryOfficeId = cleanStrOrNull(req.query.officeId);
+
+      // Strictly query THIS tenant's profiles from `client_profiles`
+      const profileFilters: SQL[] = [eq(clientProfiles.tenantId, tenantId)];
+      if (queryOfficeId) {
+        profileFilters.push(eq(clientProfiles.officeId, queryOfficeId));
+      }
       const identityFilters: SQL[] = [];
 
       if (search) {
         identityFilters.push(
           or(
+            ilike(clientProfiles.firstName, `%${search}%`),
+            ilike(clientProfiles.lastName, `%${search}%`),
             ilike(clients.firstName, `%${search}%`),
             ilike(clients.lastName, `%${search}%`),
             ilike(clients.email, `%${search}%`),
-            ilike(clients.phone, `%${search}%`),
-            ilike(clients.companyName, `%${search}%`),
+            ilike(clientProfiles.phone, `%${search}%`),
+            ilike(clientProfiles.companyName, `%${search}%`),
+            ilike(clients.email, `%${search}%`),
           )!,
         );
       }
@@ -82,49 +186,77 @@ const clientController = {
         : and(...profileFilters);
 
       const [{ total }] = await db
-        .select({ total: sql<number>`count(distinct ${clients.id})` })
+        .select({ total: countDistinct(clients.id) })
         .from(clientProfiles)
         .innerJoin(clients, eq(clientProfiles.identityId, clients.id))
         .where(allFilters);
 
+      // Unified global name (clients) + per-tenant contact & address (client_profiles)
       const data = await db
         .select({
           id: clients.id,
           profileId: clientProfiles.id,
           tenantId: clientProfiles.tenantId,
           officeId: clientProfiles.officeId,
-          // Firm-specific company name overrides identity's global one, ignoring empty/N/A placeholders
-          companyName: sql<string>`COALESCE(NULLIF(NULLIF(TRIM(${clientProfiles.companyName}), 'N/A'), ''), ${clients.companyName})`,
+          companyName: clientProfiles.companyName,
           firstName: clients.firstName,
           lastName: clients.lastName,
           email: clients.email,
-          phone: clients.phone,
-          address: clients.address,
-          city: clients.city,
-          state: clients.state,
-          country: clients.country,
-          notes: sql<string>`COALESCE(${clientProfiles.notes}, ${clients.notes})`,
+          phone: clientProfiles.phone,
+          address: clientProfiles.address,
+          city: clientProfiles.city,
+          state: clientProfiles.state,
+          country: clientProfiles.country,
+          notes: clientProfiles.notes,
           profileStatus: clientProfiles.status,
           avatar: clients.avatar,
-          createdBy: clients.createdBy,
-          createdAt: clients.createdAt,
-          caseCount: sql<number>`count(distinct ${caseClients.caseId})`,
+          createdBy: clientProfiles.createdBy,
+          createdAt: clientProfiles.createdAt,
+          // Strictly count ONLY cases belonging to this tenant
+          caseCount: countDistinct(cases.id),
         })
         .from(clientProfiles)
         .innerJoin(clients, eq(clientProfiles.identityId, clients.id))
         .leftJoin(caseClients, eq(caseClients.clientId, clients.id))
+        .leftJoin(
+          cases,
+          and(eq(cases.id, caseClients.caseId), eq(cases.tenantId, tenantId))
+        )
         .where(allFilters)
         .groupBy(clients.id, clientProfiles.id)
-        .orderBy(desc(clients.createdAt))
+        .orderBy(desc(clientProfiles.createdAt))
         .limit(limit)
         .offset((page - 1) * limit);
+
+      const clientIds = data.map((row) => row.id);
+      const sharedCounts =
+        clientIds.length > 0
+          ? await db
+            .select({
+              identityId: clientProfiles.identityId,
+              profileCount: count(),
+            })
+            .from(clientProfiles)
+            .where(inArray(clientProfiles.identityId, clientIds))
+            .groupBy(clientProfiles.identityId)
+          : [];
+      const sharedClientIds = new Set(
+        sharedCounts
+          .filter((row) => row.profileCount > 1)
+          .map((row) => row.identityId),
+      );
+
+      const enrichedClients = data.map((row) => ({
+        ...row,
+        isSharedClient: sharedClientIds.has(row.id),
+      }));
 
       const totalCount = Number(total);
 
       return res.status(200).json({
         success: true,
         data: {
-          clients: data,
+          clients: enrichedClients,
           pagination: {
             page,
             limit,
@@ -139,36 +271,42 @@ const clientController = {
   },
   async getClient(req: Request, res: Response, next: NextFunction) {
     try {
+      await ensureClientProfilesReady();
       const { id } = req.params;
       const tenantId = req.user?.tenantId;
       if (!tenantId) {
         return next(CustomErrorHandler.unAuthorized());
       }
-      // Find client identity that has a profile in this tenant
+      // Fetch strictly from this tenant's client_profiles joined with global clients for unified name/email/avatar
       const result = await db
         .select({
           id: clients.id,
           profileId: clientProfiles.id,
           tenantId: clientProfiles.tenantId,
           officeId: clientProfiles.officeId,
-          companyName: sql<string>`COALESCE(NULLIF(NULLIF(TRIM(${clientProfiles.companyName}), 'N/A'), ''), ${clients.companyName})`,
+          companyName: clientProfiles.companyName,
           firstName: clients.firstName,
           lastName: clients.lastName,
           email: clients.email,
-          phone: clients.phone,
-          address: clients.address,
-          city: clients.city,
-          state: clients.state,
-          country: clients.country,
-          notes: sql<string>`COALESCE(${clientProfiles.notes}, ${clients.notes})`,
+          phone: clientProfiles.phone,
+          address: clientProfiles.address,
+          city: clientProfiles.city,
+          state: clientProfiles.state,
+          country: clientProfiles.country,
+          notes: clientProfiles.notes,
           profileStatus: clientProfiles.status,
           avatar: clients.avatar,
-          createdBy: clients.createdBy,
-          createdAt: clients.createdAt,
+          createdBy: clientProfiles.createdBy,
+          createdAt: clientProfiles.createdAt,
         })
         .from(clientProfiles)
         .innerJoin(clients, eq(clientProfiles.identityId, clients.id))
-        .where(and(eq(clients.id, id), eq(clientProfiles.tenantId, tenantId)))
+        .where(
+          and(
+            or(eq(clients.id, id), eq(clientProfiles.id, id)),
+            eq(clientProfiles.tenantId, tenantId),
+          ),
+        )
         .limit(1);
 
       if (!result[0]) {
@@ -178,9 +316,17 @@ const clientController = {
         });
       }
 
+      const [{ profileCount }] = await db
+        .select({ profileCount: count() })
+        .from(clientProfiles)
+        .where(eq(clientProfiles.identityId, result[0].id));
+
       return res.status(200).json({
         success: true,
-        data: result[0],
+        data: {
+          ...result[0],
+          isSharedClient: profileCount > 1,
+        },
       });
     } catch (error) {
       next(error);
@@ -188,8 +334,19 @@ const clientController = {
   },
   async createClient(req: Request, res: Response, next: NextFunction) {
     try {
+      await ensureClientProfilesReady();
+
+      const parsed = createClientSchema.safeParse(req.body);
+      if (!parsed.success) {
+        const { message, errors } = formatZodClientError(parsed.error);
+        return res.status(400).json({
+          success: false,
+          message,
+          errors,
+        });
+      }
+
       const {
-        officeId,
         companyName,
         firstName,
         lastName,
@@ -201,34 +358,43 @@ const clientController = {
         country,
         notes,
         password,
-      } = req.body;
+      } = parsed.data;
 
       const { userId, tenantId } = req.user!;
       if (!userId || !tenantId) {
         return next(CustomErrorHandler.badRequest("User ID or Tenant ID is missing"));
       }
 
-      await db.transaction(async (tx) => {
+      const normalizedEmail = email;
+      const resolvedOfficeId = await resolveTenantOfficeId(req, tenantId);
+
+      const txResult = await db.transaction(async (tx) => {
         /**
-         * UPSERT IDENTITY LOGIC:
-         *
-         * Check if a client identity already exists with this email.
-         * - If YES → reuse the existing identity, skip INSERT into clients.
-         *            Only create a new client_profiles row for this tenant.
-         * - If NO  → create the identity & credentials in clients,
-         *            then create the client_profiles row.
-         *
-         * This allows the same person (email) to be a client at multiple law firms.
+         * 1. GLOBAL IDENTITY (`clients`):
+         *    - Holds ONLY global Client Portal login identity (email, passwordHash, minimal firstName).
+         *    - NEVER stores tenant-specific phone/address/company/notes so zero data can leak across orgs!
+         * 2. TENANT PROFILE (`client_profiles`):
+         *    - Stores 100% of THIS chamber's client details (`tenantId`, `resolvedOfficeId`, contact & firm details)
+         *      strictly from what THIS chamber submitted — never copied from another chamber!
          */
         let identity = await tx.query.clients.findFirst({
-          where: eq(clients.email, email),
+          where: sql`LOWER(${clients.email}) = ${normalizedEmail}`,
         });
 
         let isNewIdentity = false;
         let plainPasswordToSend = "";
 
+        const safeFirstName = firstName;
+        const safeLastName = cleanStrOrNull(lastName);
+        const safeCompanyName = cleanStrOrNull(companyName);
+        const safePhone = cleanStrOrNull(phone);
+        const safeAddress = cleanStrOrNull(address);
+        const safeCity = cleanStrOrNull(city);
+        const safeState = cleanStrOrNull(state);
+        const safeCountry = cleanStrOrNull(country) || "India";
+        const safeNotes = cleanStrOrNull(notes);
+
         if (!identity) {
-          // Automatically generate a random password on the backend if none was provided
           plainPasswordToSend =
             typeof password === "string" && password.trim().length > 0
               ? password.trim()
@@ -238,18 +404,18 @@ const clientController = {
           const [newClient] = await tx
             .insert(clients)
             .values({
-              companyName,
-              firstName,
-              lastName,
-              email,
-              phone,
-              address,
-              city,
-              state,
-              country,
-              notes,
+              firstName: safeFirstName,
+              lastName: safeLastName,
+              email: normalizedEmail,
+              phone: safePhone,
+              companyName: safeCompanyName,
+              address: safeAddress,
+              city: safeCity,
+              state: safeState,
+              country: safeCountry,
               passwordHash,
               status: "active",
+              legacyProfileBackfilled: true,
               createdBy: userId,
             })
             .returning();
@@ -257,7 +423,6 @@ const clientController = {
           identity = newClient;
           isNewIdentity = true;
         } else if (!identity.passwordHash) {
-          // Existing identity that had no password set yet — generate random password & email credentials
           plainPasswordToSend =
             typeof password === "string" && password.trim().length > 0
               ? password.trim()
@@ -266,7 +431,7 @@ const clientController = {
           const passwordHash = await bcrypt.hash(plainPasswordToSend, 10);
           const [updatedClient] = await tx
             .update(clients)
-            .set({ passwordHash })
+            .set({ passwordHash, legacyProfileBackfilled: true })
             .where(eq(clients.id, identity.id))
             .returning();
 
@@ -274,69 +439,119 @@ const clientController = {
           isNewIdentity = true;
         }
 
-        // Check if this firm already has a profile for this client
+        // Check if this tenant already has a client_profiles row for this client identity
         const existingProfile = await tx.query.clientProfiles.findFirst({
           where: and(
             eq(clientProfiles.identityId, identity.id),
             eq(clientProfiles.tenantId, tenantId),
-            officeId ? eq(clientProfiles.officeId, officeId) : sql`${clientProfiles.officeId} IS NULL`,
           ),
         });
 
         if (existingProfile) {
-          return res.status(400).json({
-            success: false,
-            message: isNewIdentity
-              ? "Client created but profile already exists for this office."
-              : "This client is already registered with your firm's office.",
-          });
+          return { duplicate: true as const };
         }
 
-        // Create the per-tenant-office profile
+        // Insert strictly THIS chamber's submitted details into client_profiles (zero cross-org copy!)
+        // Keep client_profiles.firstName & lastName IDENTICAL to global `clients` identity;
+        // store strictly THIS chamber's submitted phone/address/city/state/company/notes!
+
         const [profile] = await tx
           .insert(clientProfiles)
           .values({
             identityId: identity.id,
             tenantId,
-            officeId: officeId ?? null,
-            companyName: companyName ?? null,
-            notes: notes ?? null,
+            officeId: resolvedOfficeId,
+            firstName: safeFirstName,
+            lastName: safeLastName,
+            phone: safePhone,
+            address: safeAddress,
+            city: safeCity,
+            state: safeState,
+            country: safeCountry,
+            companyName: safeCompanyName,
+            notes: safeNotes,
             status: "active",
             createdBy: userId,
           })
           .returning();
 
-        // Send welcome email with random password & Client Portal landing page link
-        if (isNewIdentity && email && plainPasswordToSend) {
-          const [tenantRow, officeRow] = await Promise.all([
-            tx.query.tenants.findFirst({ where: eq(tenants.id, tenantId) }),
-            officeId
-              ? tx.query.offices.findFirst({ where: eq(offices.id, officeId) })
-              : Promise.resolve(undefined),
-          ]);
+        return {
+          duplicate: false as const,
+          identity,
+          profile,
+          isNewIdentity,
+          plainPasswordToSend,
+          displayClientName: `${profile.firstName || safeFirstName} ${profile.lastName ?? ""}`.trim()
+        };
+      });
 
-          await clientEmailService({
-            clientName: `${firstName} ${lastName ?? ""}`.trim(),
-            clientEmail: email,
+      if (txResult.duplicate) {
+        return res.status(400).json({
+          success: false,
+          message: "This client is already registered in your chamber.",
+        });
+      }
+
+      const {
+        identity,
+        profile,
+        isNewIdentity,
+        plainPasswordToSend,
+        displayClientName,
+      } = txResult;
+
+      // Dispatch onboarding or chamber-linked email AFTER DB transaction commits
+      if (normalizedEmail) {
+        const [tenantRow, officeRow] = await Promise.all([
+          db.query.tenants.findFirst({ where: eq(tenants.id, tenantId) }),
+          resolvedOfficeId
+            ? db.query.offices.findFirst({ where: eq(offices.id, resolvedOfficeId) })
+            : Promise.resolve(undefined),
+        ]);
+
+        if (isNewIdentity && plainPasswordToSend) {
+          void clientEmailService({
+            clientName: displayClientName,
+            clientEmail: normalizedEmail,
             password: plainPasswordToSend,
             firmName: tenantRow?.name,
             officeName: officeRow?.name,
           });
+        } else if (!isNewIdentity) {
+          void sendChamberLinkedClientEmail({
+            clientName: displayClientName,
+            clientEmail: normalizedEmail,
+            firmName: tenantRow?.name,
+            officeName: officeRow?.name,
+          });
         }
+      }
 
-        return res.status(201).json({
-          success: true,
-          message: isNewIdentity
-            ? "Client created and added to your firm successfully."
-            : "Existing client added to your firm successfully. They can log in with their existing password.",
-          data: {
-            ...identity,
-            profileId: profile.id,
-            tenantId: profile.tenantId,
-            officeId: profile.officeId,
-            isNewIdentity,
-          },
-        });
+      return res.status(201).json({
+        success: true,
+        message: isNewIdentity
+          ? "Client created and added to your firm successfully."
+          : "Existing client linked to your firm successfully. They have been notified and can log in with their existing password.",
+        data: {
+          id: identity.id,
+          profileId: profile.id,
+          tenantId: profile.tenantId,
+          officeId: profile.officeId,
+          email: identity.email,
+          avatar: identity.avatar,
+          firstName: profile.firstName || "Client",
+          lastName: profile.lastName ?? null,
+          phone: profile.phone ?? null,
+          address: profile.address ?? null,
+          city: profile.city ?? null,
+          state: profile.state ?? null,
+          country: profile.country ?? null,
+          companyName: profile.companyName ?? null,
+          notes: profile.notes ?? null,
+          createdBy: profile.createdBy,
+          createdAt: profile.createdAt,
+          isNewIdentity,
+        },
       });
     } catch (err) {
       next(err);
@@ -344,8 +559,26 @@ const clientController = {
   },
   async assignCasesToClient(req: Request, res: Response, next: NextFunction) {
     try {
+      await ensureClientProfilesReady();
       const { clientId } = req.params;
       const { caseIds } = req.body;
+      const tenantId = req.user?.tenantId;
+      if (!tenantId) {
+        return next(CustomErrorHandler.unAuthorized());
+      }
+
+      const clientProfile = await db.query.clientProfiles.findFirst({
+        where: and(
+          eq(clientProfiles.identityId, clientId),
+          eq(clientProfiles.tenantId, tenantId),
+        ),
+      });
+      if (!clientProfile) {
+        return res.status(404).json({
+          success: false,
+          message: "Client not found in your firm.",
+        });
+      }
 
       if (!Array.isArray(caseIds) || caseIds.length === 0) {
         return res.status(400).json({
@@ -354,18 +587,18 @@ const clientController = {
         });
       }
 
-      // Verify all cases exist
+      // Verify all cases exist AND belong to this chamber (tenantId)
       const existingCases = await db
         .select({
           id: cases.id,
         })
         .from(cases)
-        .where(inArray(cases.id, caseIds));
+        .where(and(inArray(cases.id, caseIds), eq(cases.tenantId, tenantId)));
 
       if (existingCases.length !== caseIds.length) {
         return res.status(404).json({
           success: false,
-          message: "One or more selected cases do not exist.",
+          message: "One or more selected cases do not exist in your firm.",
         });
       }
 
@@ -418,6 +651,10 @@ const clientController = {
     try {
       const { clientId } = req.params;
       const { caseIds } = req.body;
+      const tenantId = req.user?.tenantId;
+      if (!tenantId) {
+        return next(CustomErrorHandler.unAuthorized());
+      }
 
       if (!Array.isArray(caseIds) || caseIds.length === 0) {
         return res.status(400).json({
@@ -426,20 +663,29 @@ const clientController = {
         });
       }
 
-      const removedCases = await db
-        .delete(caseClients)
-        .where(
-          and(
-            eq(caseClients.clientId, clientId),
-            inArray(caseClients.caseId, caseIds),
-          ),
-        )
-        .returning({
-          caseId: caseClients.caseId,
-        });
+      // Scope caseIds strictly to cases owned by this chamber
+      const tenantCases = await db
+        .select({ id: cases.id })
+        .from(cases)
+        .where(and(inArray(cases.id, caseIds), eq(cases.tenantId, tenantId)));
+      const allowedCaseIds = tenantCases.map((c) => c.id);
 
-      const tenantId = req.user?.tenantId;
-      if (tenantId && removedCases.length > 0) {
+      const removedCases =
+        allowedCaseIds.length > 0
+          ? await db
+            .delete(caseClients)
+            .where(
+              and(
+                eq(caseClients.clientId, clientId),
+                inArray(caseClients.caseId, allowedCaseIds),
+              ),
+            )
+            .returning({
+              caseId: caseClients.caseId,
+            })
+          : [];
+
+      if (removedCases.length > 0) {
         for (const removed of removedCases) {
           if (removed.caseId) {
             notifyClientRemovedFromCase(removed.caseId, clientId, tenantId).catch(
@@ -462,7 +708,26 @@ const clientController = {
   },
   async getClientCases(req: Request, res: Response, next: NextFunction) {
     try {
+      await ensureClientProfilesReady();
       const { clientId } = req.params;
+      const tenantId = req.user?.tenantId;
+      if (!tenantId) {
+        return next(CustomErrorHandler.unAuthorized());
+      }
+
+      // Verify client belongs to THIS tenant via client_profiles
+      const profile = await db.query.clientProfiles.findFirst({
+        where: and(
+          eq(clientProfiles.identityId, clientId),
+          eq(clientProfiles.tenantId, tenantId),
+        ),
+      });
+      if (!profile) {
+        return res.status(404).json({
+          success: false,
+          message: "Client not found in your firm.",
+        });
+      }
 
       const page = Math.max(Number(req.query.page ?? 1), 1);
       const limit = Math.max(Number(req.query.limit ?? 10), 1);
@@ -471,7 +736,11 @@ const clientController = {
         .trim()
         .toLowerCase();
 
-      const filters = [eq(caseClients.clientId, clientId)];
+      // Strictly scope cases to THIS chamber (tenantId)
+      const filters: SQL[] = [
+        eq(caseClients.clientId, clientId),
+        eq(cases.tenantId, tenantId),
+      ];
 
       /*
        * SEARCH FILTER
@@ -611,30 +880,40 @@ const clientController = {
   },
   async updateClient(req: Request, res: Response, next: NextFunction) {
     try {
-      const { id } = req.params; // id = clients.id (identity)
+      await ensureClientProfilesReady();
+
+      const parsed = updateClientSchema.safeParse(req.body);
+      if (!parsed.success) {
+        const { message, errors } = formatZodClientError(parsed.error);
+        return res.status(400).json({
+          success: false,
+          message,
+          errors,
+        });
+      }
+
+      const { id } = req.params; // accepts clients.id (identityId) or clientProfiles.id
 
       const {
         officeId,
         companyName,
         firstName,
         lastName,
-        email,
         phone,
         address,
         city,
         state,
         country,
         notes,
-        avatar,
-      } = req.body;
+        status,
+      } = parsed.data;
 
       const { tenantId } = req.user!;
 
-      // Verify this client has a profile in this tenant
       const profile = await db.query.clientProfiles.findFirst({
         where: and(
-          eq(clientProfiles.identityId, id),
           eq(clientProfiles.tenantId, tenantId),
+          or(eq(clientProfiles.identityId, id), eq(clientProfiles.id, id)),
         ),
       });
 
@@ -645,45 +924,110 @@ const clientController = {
         });
       }
 
-      // Update global identity fields (shared across all firms)
-      const [updatedClient] = await db
-        .update(clients)
-        .set({
-          firstName,
-          lastName,
-          phone,
-          address,
-          city,
-          state,
-          country,
-          ...(avatar !== undefined && { avatar: avatar ? String(avatar).trim() : null }),
-          // Do NOT update email here — email is the unique identity key
-          // Do NOT update companyName/notes on identity — use profile overrides below
-        })
-        .where(eq(clients.id, id))
-        .returning();
+      const identity = await db.query.clients.findFirst({
+        where: eq(clients.id, profile.identityId),
+      });
 
-      // Update firm-specific profile fields
-      await db
+      if (!identity) {
+        return res.status(404).json({
+          success: false,
+          message: "Client identity not found.",
+        });
+      }
+
+      const resolvedOfficeId =
+        officeId !== undefined
+          ? await resolveTenantOfficeId(req, tenantId)
+          : profile.officeId;
+
+      // Check whether this client is shared across multiple organizations
+      const [{ profileCount }] = await db
+        .select({ profileCount: count() })
+        .from(clientProfiles)
+        .where(eq(clientProfiles.identityId, profile.identityId));
+      const isSharedClient = profileCount > 1;
+
+      // Unified name rule:
+      // - Global `clients` and `client_profiles` ALWAYS share the exact same firstName & lastName.
+      // - Only phone, address, city, state, country, companyName, and notes vary per chamber.
+      // - If the client belongs ONLY to this single org (not shared yet), allow name correction
+      //   synced to BOTH `clients` and `client_profiles`. If shared across 2+ orgs, keep name locked
+      //   so neither org can alter the other org's client name.
+      let finalFirstName = identity.firstName;
+      let finalLastName = identity.lastName ?? null;
+
+      if (!isSharedClient && (firstName !== undefined || lastName !== undefined)) {
+        const nextFirst =
+          firstName !== undefined
+            ? cleanStrOrNull(firstName) || identity.firstName
+            : identity.firstName;
+        const nextLast =
+          lastName !== undefined
+            ? cleanStrOrNull(lastName)
+            : (identity.lastName ?? null);
+
+        if (nextFirst !== identity.firstName || nextLast !== (identity.lastName ?? null)) {
+          await db
+            .update(clients)
+            .set({ firstName: nextFirst, lastName: nextLast })
+            .where(eq(clients.id, profile.identityId));
+          finalFirstName = nextFirst;
+          finalLastName = nextLast;
+        }
+      }
+
+      // Update THIS tenant's client_profiles row (keeping firstName/lastName synced with global identity)
+      const [updatedProfile] = await db
         .update(clientProfiles)
         .set({
-          officeId: officeId ?? profile.officeId,
-          companyName: companyName ?? null,
-          notes: notes ?? null,
+          officeId: resolvedOfficeId,
+          ...(firstName !== undefined && {
+            firstName: cleanStrOrNull(firstName) || profile.firstName || identity.firstName,
+          }),
+          ...(lastName !== undefined && { lastName: cleanStrOrNull(lastName) }),
+          firstName: finalFirstName,
+          lastName: finalLastName,
+          ...(phone !== undefined && { phone: cleanStrOrNull(phone) }),
+          ...(address !== undefined && { address: cleanStrOrNull(address) }),
+          ...(city !== undefined && { city: cleanStrOrNull(city) }),
+          ...(state !== undefined && { state: cleanStrOrNull(state) }),
+          ...(country !== undefined && { country: cleanStrOrNull(country) }),
+          ...(companyName !== undefined && { companyName: cleanStrOrNull(companyName) }),
+          ...(notes !== undefined && { notes: cleanStrOrNull(notes) }),
+          ...(status !== undefined &&
+            (status === "active" || status === "inactive") && { status }),
           updatedAt: new Date(),
         })
-        .where(eq(clientProfiles.id, profile.id));
+        .where(
+          and(
+            eq(clientProfiles.identityId, profile.identityId),
+            eq(clientProfiles.tenantId, tenantId),
+          ),
+        )
+        .returning();
 
       return res.status(200).json({
         success: true,
         message: "Client updated successfully.",
         data: {
-          ...updatedClient,
-          profileId: profile.id,
-          tenantId: profile.tenantId,
-          officeId: officeId ?? profile.officeId,
-          companyName: companyName ?? updatedClient.companyName,
-          notes: notes ?? updatedClient.notes,
+          ...identity,
+          id: identity.id,
+          profileId: updatedProfile.id,
+          tenantId: updatedProfile.tenantId,
+          officeId: updatedProfile.officeId,
+          firstName: updatedProfile.firstName || identity.firstName,
+          lastName: updatedProfile.lastName ?? null,
+          email: identity.email,
+          avatar: identity.avatar,
+          phone: updatedProfile.phone ?? null,
+          address: updatedProfile.address ?? null,
+          city: updatedProfile.city ?? null,
+          state: updatedProfile.state ?? null,
+          country: updatedProfile.country ?? null,
+          companyName: updatedProfile.companyName ?? null,
+          notes: updatedProfile.notes ?? null,
+          isSharedClient,
+          createdAt: updatedProfile.createdAt,
         },
       });
     } catch (error) {
@@ -692,39 +1036,70 @@ const clientController = {
   },
   async deleteClient(req: Request, res: Response, next: NextFunction) {
     try {
-      const { id } = req.params; // id = clients.id (identity)
+      await ensureClientProfilesReady();
+      const { id } = req.params; // accepts clients.id (identityId) or clientProfiles.id
       const tenantId = req.user?.tenantId;
       if (!tenantId) {
         return next(CustomErrorHandler.unAuthorized());
       }
 
-
       /**
-       * IMPORTANT: We only delete the client_profiles row for THIS tenant.
-       * We do NOT delete the global identity (clients)
-       * because the same client may belong to other law firms.
-       *
-       * Deleting the profile effectively removes the client from this firm
-       * without affecting their other firm memberships.
+       * STRICT TENANT-ONLY DELETE (`client_profiles`):
+       * - Deletes ONLY `client_profiles` row(s) belonging to THIS tenant (`tenantId`).
+       * - Unlinks ONLY `case_clients` belonging to THIS tenant's cases (`cases.tenantId = tenantId`).
+       * - NEVER deletes or modifies the global `clients` row, and NEVER touches any other tenant's
+       *   `client_profiles`, cases, invoices, documents, or appointments.
        */
-      const profile = await db.query.clientProfiles.findFirst({
-        where: and(
-          eq(clientProfiles.identityId, id),
-          eq(clientProfiles.tenantId, tenantId),
-        ),
-      });
+      const tenantProfiles = await db
+        .select()
+        .from(clientProfiles)
+        .where(
+          and(
+            eq(clientProfiles.tenantId, tenantId),
+            or(eq(clientProfiles.identityId, id), eq(clientProfiles.id, id)),
+          ),
+        );
 
-      if (!profile) {
+      if (tenantProfiles.length === 0) {
         return res.status(404).json({
           success: false,
           message: "Client not found in your firm.",
         });
       }
 
-      // Only delete the profile row — preserve the global identity
-      await db
-        .delete(clientProfiles)
-        .where(eq(clientProfiles.id, profile.id));
+      const targetIdentityId = tenantProfiles[0].identityId;
+
+      await db.transaction(async (tx) => {
+        // 1. Unlink ONLY this tenant's cases from this client
+        const firmCases = await tx
+          .select({ id: cases.id })
+          .from(cases)
+          .where(eq(cases.tenantId, tenantId));
+
+        if (firmCases.length > 0) {
+          await tx
+            .delete(caseClients)
+            .where(
+              and(
+                eq(caseClients.clientId, targetIdentityId),
+                inArray(
+                  caseClients.caseId,
+                  firmCases.map((c) => c.id),
+                ),
+              ),
+            );
+        }
+
+        // 2. Delete ONLY this tenant's client_profiles row(s) — global `clients` is NEVER deleted!
+        await tx
+          .delete(clientProfiles)
+          .where(
+            and(
+              eq(clientProfiles.identityId, targetIdentityId),
+              eq(clientProfiles.tenantId, tenantId),
+            ),
+          );
+      });
 
       return res.status(200).json({
         success: true,
@@ -736,7 +1111,12 @@ const clientController = {
   },
   async getClientCaseSummary(req: Request, res: Response, next: NextFunction) {
     try {
+      await ensureClientProfilesReady();
       const { clientId } = req.params;
+      const tenantId = req.user?.tenantId;
+      if (!tenantId) {
+        return next(CustomErrorHandler.unAuthorized());
+      }
 
       if (!clientId) {
         return res.status(400).json({
@@ -745,11 +1125,22 @@ const clientController = {
         });
       }
 
+      // Verify client belongs to THIS tenant via client_profiles
+      const profile = await db.query.clientProfiles.findFirst({
+        where: and(
+          eq(clientProfiles.identityId, clientId),
+          eq(clientProfiles.tenantId, tenantId),
+        ),
+      });
+      if (!profile) {
+        return res.status(404).json({
+          success: false,
+          message: "Client not found in your firm.",
+        });
+      }
+
       /*
-       * 1. CASE STATUS COUNTS
-       * All Cases
-       * Running Cases
-       * Decided / Abandoned Cases
+       * 1. CASE STATUS COUNTS (Strictly scoped to THIS tenant!)
        */
 
       const statusResult = await db
@@ -775,7 +1166,7 @@ const clientController = {
         })
         .from(cases)
         .innerJoin(caseClients, eq(caseClients.caseId, cases.id))
-        .where(eq(caseClients.clientId, clientId));
+        .where(and(eq(caseClients.clientId, clientId), eq(cases.tenantId, tenantId)));
 
       const allCases = Number(statusResult[0]?.all ?? 0);
       const runningCases = Number(statusResult[0]?.running ?? 0);
@@ -784,10 +1175,7 @@ const clientController = {
       );
 
       /*
-       * 2. TOTAL FEES + PAID FEES
-       * We first calculate payment total for each invoice.
-       * This prevents duplicate invoice totals when an invoice
-       * has multiple payments.
+       * 2. TOTAL FEES + PAID FEES (Strictly scoped to THIS tenant!)
        */
 
       const paymentSubQuery = db
@@ -820,7 +1208,7 @@ const clientController = {
         .from(invoices)
         .innerJoin(caseClients, eq(caseClients.caseId, invoices.caseId))
         .leftJoin(paymentSubQuery, eq(paymentSubQuery.invoiceId, invoices.id))
-        .where(eq(caseClients.clientId, clientId));
+        .where(and(eq(caseClients.clientId, clientId), eq(invoices.tenantId, tenantId)));
 
       const totalFees = Number(feeResult[0]?.totalFees ?? 0);
 
@@ -829,14 +1217,7 @@ const clientController = {
       const totalPending = Math.max(totalFees - totalPaid, 0);
 
       /*
-       * 3. PENDING FEE CASE
-       * A case is considered pending fee when:
-       * Total invoice amount > Total payments
-       * Example:
-       * Invoice = 10,000
-       * Paid    = 7,000
-       * Pending = 3,000
-       * Therefore this case belongs to Pending Fee Cases.
+       * 3. PENDING FEE CASE (Strictly scoped to THIS tenant!)
        */
 
       const pendingFeeCasesResult = await db
@@ -869,7 +1250,7 @@ const clientController = {
               paymentSubQuery,
               eq(paymentSubQuery.invoiceId, invoices.id),
             )
-            .where(eq(caseClients.clientId, clientId))
+            .where(and(eq(caseClients.clientId, clientId), eq(invoices.tenantId, tenantId)))
             .groupBy(invoices.caseId)
             .as("case_fee_totals"),
         )
@@ -908,9 +1289,26 @@ const clientController = {
   },
   async getClientPendingFees(req: Request, res: Response, next: NextFunction) {
     try {
+      await ensureClientProfilesReady();
       const { clientId } = req.params;
-      console.log("params get", req.params);
-      console.log("client id", clientId);
+      const tenantId = req.user?.tenantId;
+      if (!tenantId) {
+        return next(CustomErrorHandler.unAuthorized());
+      }
+
+      // Verify client belongs to THIS tenant via client_profiles
+      const profile = await db.query.clientProfiles.findFirst({
+        where: and(
+          eq(clientProfiles.identityId, clientId),
+          eq(clientProfiles.tenantId, tenantId),
+        ),
+      });
+      if (!profile) {
+        return res.status(404).json({
+          success: false,
+          message: "Client not found in your firm.",
+        });
+      }
       const page = Math.max(Number(req.query.page) || 1, 1);
       const limit = Math.max(Number(req.query.limit) || 10, 1);
       const search = String(req.query.search || "").trim();
@@ -941,7 +1339,7 @@ const clientController = {
         .as("payment_totals");
 
       /*
-       * 2. TOTAL FEES / PAID FEES PER CASE
+       * 2. TOTAL FEES / PAID FEES PER CASE (Strictly scoped to THIS tenant!)
        */
 
       const caseFeeSubQuery = db
@@ -963,16 +1361,17 @@ const clientController = {
         })
         .from(invoices)
         .leftJoin(paymentSubQuery, eq(paymentSubQuery.invoiceId, invoices.id))
-        .where(isNotNull(invoices.caseId))
+        .where(and(isNotNull(invoices.caseId), eq(invoices.tenantId, tenantId)))
         .groupBy(invoices.caseId)
         .as("case_fee_totals");
 
       /*
-       * 3. BASE CONDITION
+       * 3. BASE CONDITION (Strictly scoped to THIS tenant!)
        */
 
       const conditions = [
         eq(caseClients.clientId, clientId),
+        eq(cases.tenantId, tenantId),
         sql`
         ${caseFeeSubQuery.totalFees} >
         ${caseFeeSubQuery.feesPaid}
@@ -1090,6 +1489,7 @@ const clientController = {
   },
   async getClientFeeLedger(req: Request, res: Response, next: NextFunction) {
     try {
+      await ensureClientProfilesReady();
       const { clientId } = req.params;
       const tenantId = req.user?.tenantId;
       if (!tenantId) {
@@ -1218,6 +1618,7 @@ const clientController = {
   },
   async getclienForFrom(req: Request, res: Response, next: NextFunction) {
     try {
+      await ensureClientProfilesReady();
       const tenantId = req.user?.tenantId;
       const search = String(req.query.search ?? "").trim();
       if (!tenantId) {
@@ -1230,8 +1631,8 @@ const clientController = {
           firstName: clients.firstName,
           lastName: clients.lastName,
           email: clients.email,
-          phone: clients.phone,
-          companyName: sql<string>`COALESCE(NULLIF(NULLIF(TRIM(${clientProfiles.companyName}), 'N/A'), ''), ${clients.companyName})`,
+          phone: clientProfiles.phone,
+          companyName: clientProfiles.companyName,
         })
         .from(clientProfiles)
         .innerJoin(clients, eq(clientProfiles.identityId, clients.id))
@@ -1243,8 +1644,8 @@ const clientController = {
                 ilike(clients.firstName, `%${search}%`),
                 ilike(clients.lastName, `%${search}%`),
                 ilike(clients.email, `%${search}%`),
-                ilike(clients.phone, `%${search}%`),
-                ilike(clients.companyName, `%${search}%`),
+                ilike(clientProfiles.phone, `%${search}%`),
+                ilike(clientProfiles.companyName, `%${search}%`),
               )
               : undefined,
           ),

@@ -31,6 +31,10 @@ import {
   uploadFileToCloudinary,
   deleteFileFromCloudinary,
 } from "../../services/cloudinary.service.js";
+import {
+  formatZodClientError,
+  updateClientSchema,
+} from "../../validators/client.validator.js";
 
 const clientPortalController = {
   // CLIENT REFRESH TOKEN — verifies client JWT payload and issues scoped token via clientProfiles
@@ -61,14 +65,20 @@ const clientPortalController = {
       }
 
       // Load active firm profile for this client identity to get current tenantId & officeId
+      const targetIdentityId = decoded.clientId || decoded.clientUserId;
       let profile = null;
       if (decoded.profileId) {
         profile = await db.query.clientProfiles.findFirst({
           where: eq(clientProfiles.id, decoded.profileId),
         });
-      } else if (decoded.clientId) {
+      }
+      // Fallback to another active firm profile (e.g. Org Y) if Org X removed this client
+      if ((!profile || profile.status !== "active") && targetIdentityId) {
         profile = await db.query.clientProfiles.findFirst({
-          where: eq(clientProfiles.identityId, decoded.clientId),
+          where: and(
+            eq(clientProfiles.identityId, targetIdentityId),
+            eq(clientProfiles.status, "active"),
+          ),
         });
       }
 
@@ -1521,9 +1531,21 @@ const clientPortalController = {
         return next(CustomErrorHandler.notFound("Client profile record not found"));
       }
 
-      // Also fetch active profile engagement
+      // Also fetch active profile engagement to fill contact defaults if client hasn't set global values yet
       let tenantInfo = null;
-      let officeInfo = null;
+      const activeProfile = req.clientUser?.profileId
+        ? await db.query.clientProfiles.findFirst({
+            where: eq(clientProfiles.id, req.clientUser.profileId),
+          })
+        : req.clientUser?.tenantId
+          ? await db.query.clientProfiles.findFirst({
+              where: and(
+                eq(clientProfiles.identityId, clientId),
+                eq(clientProfiles.tenantId, req.clientUser.tenantId),
+              ),
+            })
+          : null;
+
       if (req.clientUser?.tenantId) {
         tenantInfo = await db.query.tenants.findFirst({
           where: eq(tenants.id, req.clientUser.tenantId),
@@ -1535,8 +1557,14 @@ const clientPortalController = {
       return res.status(200).json(
         ResponseHandler(200, "Client profile retrieved successfully", {
           ...sanitizedClient,
+          phone: sanitizedClient.phone || activeProfile?.phone || null,
+          companyName: sanitizedClient.companyName || activeProfile?.companyName || null,
+          address: sanitizedClient.address || activeProfile?.address || null,
+          city: sanitizedClient.city || activeProfile?.city || null,
+          state: sanitizedClient.state || activeProfile?.state || null,
+          country: sanitizedClient.country || activeProfile?.country || null,
           tenant: tenantInfo ? { id: tenantInfo.id, name: tenantInfo.name } : null,
-          officeId: req.clientUser?.officeId || null,
+          officeId: req.clientUser?.officeId || activeProfile?.officeId || null,
         })
       );
     } catch (error) {
@@ -1552,46 +1580,70 @@ const clientPortalController = {
         return next(CustomErrorHandler.unAuthorized("Client identity not found"));
       }
 
-      const { firstName, lastName, phone, companyName, address, city, state, country, avatar } = req.body;
+      const parsed = updateClientSchema.safeParse(req.body);
+      if (!parsed.success) {
+        const { message, errors } = formatZodClientError(parsed.error);
+        return res.status(400).json({
+          success: false,
+          message,
+          errors,
+        });
+      }
+
+      const { firstName, lastName, phone, companyName, address, city, state, country } = parsed.data;
+      const { avatar } = req.body;
 
       if (!firstName || !firstName.trim()) {
         return next(CustomErrorHandler.badRequest("First name is required"));
       }
 
-        const updateData: Partial<typeof clients.$inferInsert > = {
-          firstName: firstName.trim(),
-  lastName: lastName ? lastName.trim() : null,
-  phone: phone ? phone.trim() : null,
-  companyName: companyName ? companyName.trim() : null,
-  address: address ? address.trim() : null,
-  city: city ? city.trim() : null,
-  state: state ? state.trim() : null,
-  country: country ? country.trim() : null,
-};
+      const cleanFirstName = firstName.trim();
+      const cleanLastName = lastName ? lastName.trim() : null;
 
-if (avatar !== undefined) {
-  updateData.avatar = avatar ? String(avatar).trim() : null;
-}
+      const updateData: Partial<typeof clients.$inferInsert> = {
+        firstName: cleanFirstName,
+        lastName: cleanLastName,
+        phone: phone ? phone.trim() : null,
+        companyName: companyName ? companyName.trim() : null,
+        address: address ? address.trim() : null,
+        city: city ? city.trim() : null,
+        state: state ? state.trim() : null,
+        country: country ? country.trim() : null,
+      };
 
-const updated = await db
-  .update(clients)
-  .set(updateData)
-  .where(eq(clients.id, clientId))
-  .returning();
+      if (avatar !== undefined) {
+        updateData.avatar = avatar ? String(avatar).trim() : null;
+      }
 
-if (!updated.length) {
-  return next(CustomErrorHandler.notFound("Client not found"));
-}
+      const updated = await db
+        .update(clients)
+        .set(updateData)
+        .where(eq(clients.id, clientId))
+        .returning();
 
-const { passwordHash, ...sanitizedClient } = updated[0];
+      if (!updated.length) {
+        return next(CustomErrorHandler.notFound("Client not found"));
+      }
 
-return res.status(200).json(
-  ResponseHandler(200, "Profile updated successfully", sanitizedClient)
-);
+      // Keep unified firstName/lastName synced across all client_profiles rows for this client
+      await db
+        .update(clientProfiles)
+        .set({
+          firstName: cleanFirstName,
+          lastName: cleanLastName,
+          updatedAt: new Date(),
+        })
+        .where(eq(clientProfiles.identityId, clientId));
+
+      const { passwordHash, ...sanitizedClient } = updated[0];
+
+      return res.status(200).json(
+        ResponseHandler(200, "Profile updated successfully", sanitizedClient)
+      );
     } catch (error) {
-  console.error("Update client profile error:", error);
-  return next(CustomErrorHandler.serverError());
-}
+      console.error("Update client profile error:", error);
+      return next(CustomErrorHandler.serverError());
+    }
   },
 
   async uploadAvatar(req: Request, res: Response, next: NextFunction) {

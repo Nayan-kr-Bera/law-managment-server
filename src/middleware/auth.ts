@@ -1,5 +1,5 @@
 import { NextFunction, Request, Response } from "express";
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import jwt from "jsonwebtoken";
 import db from "../db/index.js";
 import users from "../db/schema/users.js";
@@ -64,14 +64,41 @@ const auth = async (
       throw new AppError("Email not verified", 403);
     }
 
-    if (!decoded.permissions || decoded.isTenantAdmin === undefined) {
-      const scope = decoded.scopeId
-        ? await db.query.userScopes.findFirst({
-            where: eq(userScopes.id, decoded.scopeId),
-          })
-        : await db.query.userScopes.findFirst({
-            where: eq(userScopes.userId, decoded.userId),
-          });
+    const headerTenantId =
+      typeof req.headers["x-tenant-id"] === "string"
+        ? req.headers["x-tenant-id"].trim()
+        : undefined;
+
+    // If the user switched organizations in the workspace switcher (x-tenant-id differs from JWT),
+    // verify membership in `user_scopes` before switching active tenant context and reloading permissions.
+    let activeScope: typeof userScopes.$inferSelect | undefined;
+    let tenantSwitched = false;
+
+    if (headerTenantId && headerTenantId !== decoded.tenantId) {
+      const switchedScope = await db.query.userScopes.findFirst({
+        where: and(
+          eq(userScopes.userId, decoded.userId),
+          eq(userScopes.tenantId, headerTenantId),
+        ),
+      });
+      if (switchedScope) {
+        activeScope = switchedScope;
+        decoded.tenantId = switchedScope.tenantId!;
+        decoded.scopeId = switchedScope.id;
+        tenantSwitched = true;
+      }
+    }
+
+    if (tenantSwitched || !decoded.permissions || decoded.isTenantAdmin === undefined) {
+      const scope =
+        activeScope ||
+        (decoded.scopeId
+          ? await db.query.userScopes.findFirst({
+              where: eq(userScopes.id, decoded.scopeId),
+            })
+          : await db.query.userScopes.findFirst({
+              where: eq(userScopes.userId, decoded.userId),
+            }));
 
       if (scope) {
         const userRoleData = await db

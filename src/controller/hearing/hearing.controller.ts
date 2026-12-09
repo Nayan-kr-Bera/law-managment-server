@@ -8,6 +8,7 @@ import {
   caseClients,
   caseTypes,
   cases,
+  clientProfiles,
   clients,
   courts,
   hearings,
@@ -190,10 +191,17 @@ const hearingController = {
           caseId: caseClients.caseId,
           firstName: clients.firstName,
           lastName: clients.lastName,
-          companyName: clients.companyName,
+          companyName: clientProfiles.companyName,
         })
         .from(caseClients)
         .innerJoin(clients, eq(caseClients.clientId, clients.id))
+        .leftJoin(
+          clientProfiles,
+          and(
+            eq(clientProfiles.identityId, clients.id),
+            eq(clientProfiles.tenantId, tenantId),
+          ),
+        )
         .where(inArray(caseClients.caseId, caseIds));
 
       const advocateRows = await db

@@ -23,6 +23,7 @@ import {
   cases,
   caseStatusHistory,
   caseTags,
+  clientProfiles,
   courts,
   documentFolders,
   hearings,
@@ -40,6 +41,10 @@ import {
   notifyAdvocatesOnCaseCreation,
   notifyClientsOnCaseCreation,
 } from "../../services/caseAssignmentNotification.service.js";
+import {
+  applyClientProfileOverride,
+  buildTenantProfileMap,
+} from "../../utils/tenantClientProfile.js";
 
 const caseController = {
   async createCase(req: Request, res: Response, next: NextFunction) {
@@ -253,9 +258,12 @@ const caseController = {
         return next(CustomErrorHandler.unAuthorized());
       }
       const { id } = req.params;
+      const tenantId = req.user.tenantId;
 
       const caseRecord = await db.query.cases.findFirst({
-        where: eq(cases.id, id),
+        where: tenantId
+          ? and(eq(cases.id, id), eq(cases.tenantId, tenantId))
+          : eq(cases.id, id),
         with: {
           court: true,
           caseType: true,
@@ -282,6 +290,19 @@ const caseController = {
 
       if (!caseRecord) {
         return next(CustomErrorHandler.notFound("Case record not found"));
+      }
+
+      const profileMap = await buildTenantProfileMap(
+        caseRecord.tenantId,
+        (caseRecord.clients || []).map((cc) => cc.clientId),
+      );
+      if (caseRecord.clients) {
+        for (const cc of caseRecord.clients) {
+          cc.client = applyClientProfileOverride(
+            cc.client,
+            profileMap.get(cc.clientId),
+          );
+        }
       }
 
       const getClientName = (client?: { firstName?: string | null; lastName?: string | null; companyName?: string | null } | null) => {
@@ -538,13 +559,15 @@ const caseController = {
         filters.push(
           sql`exists (
             select 1 from case_clients
-            join clients on case_clients.client_id = clients.id
+            join client_profiles cp
+              on cp.identity_id = case_clients.client_id
+              and cp.tenant_id = cases.tenant_id
             where case_clients.case_id = cases.id
             and (
-              clients.company_name ilike ${`%${client}%`}
-              or clients.first_name ilike ${`%${client}%`}
-              or clients.last_name ilike ${`%${client}%`}
-              or concat(clients.first_name, ' ', clients.last_name) ilike ${`%${client}%`}
+              cp.company_name ilike ${`%${client}%`}
+              or cp.first_name ilike ${`%${client}%`}
+              or cp.last_name ilike ${`%${client}%`}
+              or concat(coalesce(cp.first_name, ''), ' ', coalesce(cp.last_name, '')) ilike ${`%${client}%`}
             )
           )`,
         );
@@ -893,6 +916,21 @@ const caseController = {
           .where(where),
       ]);
 
+      if (data.length > 0) {
+        const allClientIds = data.flatMap((c) =>
+          (c.clients || []).map((cc) => cc.clientId),
+        );
+        const profileMap = await buildTenantProfileMap(tenantId, allClientIds);
+        for (const caseItem of data) {
+          for (const cc of caseItem.clients || []) {
+            cc.client = applyClientProfileOverride(
+              cc.client,
+              profileMap.get(cc.clientId),
+            );
+          }
+        }
+      }
+
       if (includeDocuments && data.length > 0) {
         const caseIds = data.map((caseItem) => caseItem.id);
         const [folders, documents] = await Promise.all([
@@ -1010,6 +1048,21 @@ const caseController = {
         }),
       ]);
 
+      if (casesData.length > 0) {
+        const allClientIds = casesData.flatMap((c) =>
+          (c.clients || []).map((cc) => cc.clientId),
+        );
+        const profileMap = await buildTenantProfileMap(tenantId, allClientIds);
+        for (const caseItem of casesData) {
+          for (const cc of caseItem.clients || []) {
+            cc.client = applyClientProfileOverride(
+              cc.client,
+              profileMap.get(cc.clientId),
+            );
+          }
+        }
+      }
+
       const totalRecords = totalCountResult[0]?.total ?? 0;
       const totalPages = Math.ceil(totalRecords / limit);
 
@@ -1085,6 +1138,17 @@ const caseController = {
 
       if (!caseRecord) {
         return next(CustomErrorHandler.notFound("Case not found"));
+      }
+
+      const updateProfileMap = await buildTenantProfileMap(
+        tenantId,
+        (caseRecord.clients || []).map((cc) => cc.clientId),
+      );
+      for (const cc of caseRecord.clients || []) {
+        cc.client = applyClientProfileOverride(
+          cc.client,
+          updateProfileMap.get(cc.clientId),
+        );
       }
 
       const caseTagsData = await db.query.caseTags.findMany({
@@ -1518,11 +1582,19 @@ const caseController = {
         recentCases = await findRecentCases(and(...officeConditions));
       }
 
+      const recentProfileMap = await buildTenantProfileMap(
+        tenantId,
+        recentCases.flatMap((c) => (c.clients || []).map((cc) => cc.clientId)),
+      );
+
       const data = recentCases.map((item) => {
         let clientName: string | null = null;
         if (item.clients?.[0]?.client) {
-          const c = item.clients[0].client;
-          clientName = `${c.firstName ?? ""} ${c.lastName ?? ""}`.trim() || c.companyName || null;
+          const c = applyClientProfileOverride(
+            item.clients[0].client,
+            recentProfileMap.get(item.clients[0].clientId),
+          );
+          clientName = `${c?.firstName ?? ""} ${c?.lastName ?? ""}`.trim() || c?.companyName || null;
         }
         if (!clientName && item.firstParty) {
           clientName = item.firstParty;

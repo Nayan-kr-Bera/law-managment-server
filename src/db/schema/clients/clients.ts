@@ -1,4 +1,4 @@
-import { pgTable, uuid, varchar, text, timestamp } from "drizzle-orm/pg-core";
+import { pgTable, uuid, varchar, text, timestamp, boolean } from "drizzle-orm/pg-core";
 import { relations } from "drizzle-orm";
 import users from "../users.js";
 import caseClients from "../caseMangment/caseClients.js";
@@ -48,6 +48,10 @@ const clients = pgTable("clients", {
   createdBy: uuid("created_by"),
 
   avatar: text("avatar"),
+
+  legacyProfileBackfilled: boolean("legacy_profile_backfilled")
+    .notNull()
+    .default(false),
 
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });

@@ -5,6 +5,7 @@ import subscriptionMiddleware from "../middleware/subscriptionMiddleware.js";
 import { upload } from "../middleware/upload.js";
 import subscriptionLimitMiddleware from "../middleware/subscriptionLimitMiddleware.js";
 import { permissionGuard } from "../middleware/permission.js";
+import { verifyTenantResourceOwnership } from "../middleware/tenantResourceGuard.js";
 import caseDocumentController from "../controller/documents/documents.controller.js";
 
 const router = Router();
@@ -16,6 +17,7 @@ router.post(
   officeGuard,
   subscriptionMiddleware,
   upload.single("file"),
+  verifyTenantResourceOwnership,
   subscriptionLimitMiddleware.checkStorageLimit,
   caseDocumentController.uploadDocument,
 );
