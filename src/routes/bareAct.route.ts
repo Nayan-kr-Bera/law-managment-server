@@ -1,5 +1,7 @@
 import { Router } from "express";
 import bareActController from "../controller/bareAct.controller.js";
+import adminAuth from "../middleware/adminAuth.js";
+import { adminPermissionGuard } from "../middleware/permission.js";
 
 const router = Router();
 
@@ -18,14 +20,14 @@ router.get("/quick-lookup", bareActController.quickLookup);
 // 3. Bare Acts Directory (Filter by category, jurisdiction, state, year, keywords)
 router.get("/", bareActController.listActs);
 
-// 4. IndiaCode Live Direct Integration (Search 10,000+ Acts, Preview & 1-Click Import)
-router.get("/indiacode/search", bareActController.searchIndiaCode);
-router.get("/indiacode/preview/:actSlug", bareActController.previewIndiaCodeAct);
-router.post("/indiacode/import", bareActController.importFromIndiaCode);
+// 4. [DISABLED] IndiaCode Live Direct Integration temporarily unmounted
+// router.get("/indiacode/search", bareActController.searchIndiaCode);
+// router.get("/indiacode/preview/:actSlug", bareActController.previewIndiaCodeAct);
+// router.post("/indiacode/import", bareActController.importFromIndiaCode);
 
 // 5. Single Bare Act Details & Table of Contents (with auto-cache from IndiaCode)
 router.get("/:slugOrId", bareActController.getActBySlugOrId);
-router.delete("/:id", bareActController.deleteAct);
+router.delete("/:id", adminAuth, adminPermissionGuard("admin.bare_acts.manage"), bareActController.deleteAct);
 
 // 5. Sections within an Act
 router.get("/:actSlugOrId/sections", bareActController.getActSections);

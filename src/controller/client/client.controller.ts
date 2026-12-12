@@ -1621,10 +1621,11 @@ const clientController = {
       await ensureClientProfilesReady();
       const tenantId = req.user?.tenantId;
       const search = String(req.query.search ?? "").trim();
+      const queryOfficeId = cleanStrOrNull(req.query.officeId);
       if (!tenantId) {
         return next(CustomErrorHandler.unAuthorized());
       }
-      // Scope client list to this tenant via client_profiles join
+      // Strictly scope client list to this tenant via client_profiles join
       const clientsData = await db
         .select({
           id: clients.id,
@@ -1639,6 +1640,7 @@ const clientController = {
         .where(
           and(
             eq(clientProfiles.tenantId, tenantId),
+            queryOfficeId ? eq(clientProfiles.officeId, queryOfficeId) : undefined,
             search
               ? or(
                 ilike(clients.firstName, `%${search}%`),
@@ -1652,16 +1654,24 @@ const clientController = {
         )
         .orderBy(clients.firstName);
 
-      const data = clientsData.map((client) => ({
-        id: client.id,
-        name:
-          `${client.firstName ?? ""} ${client.lastName ?? ""}`.trim() ||
-          client.companyName ||
-          "",
-        email: client.email || "",
-        phone: client.phone || "",
-        companyName: client.companyName || "",
-      }));
+      // Deduplicate by client identity id in case a client has multiple office profiles in this tenant
+      const seen = new Set<string>();
+      const data = clientsData
+        .filter((client) => {
+          if (seen.has(client.id)) return false;
+          seen.add(client.id);
+          return true;
+        })
+        .map((client) => ({
+          id: client.id,
+          name:
+            `${client.firstName ?? ""} ${client.lastName ?? ""}`.trim() ||
+            client.companyName ||
+            "",
+          email: client.email || "",
+          phone: client.phone || "",
+          companyName: client.companyName || "",
+        }));
 
       return res.status(200).json({
         success: true,

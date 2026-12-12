@@ -205,7 +205,7 @@ const supportTicketController = {
         },
       });
 
-      if (!ticketRecord) {
+      if (!ticketRecord || (req.user?.tenantId && ticketRecord.tenantId && String(ticketRecord.tenantId) !== String(req.user.tenantId))) {
         return next(CustomErrorHandler.notFound("Support ticket not found"));
       }
 
@@ -443,7 +443,7 @@ const supportTicketController = {
         where: eq(supportTickets.id, ticketId),
       });
 
-      if (!ticketRecord) {
+      if (!ticketRecord || (req.user?.tenantId && ticketRecord.tenantId && String(ticketRecord.tenantId) !== String(req.user.tenantId))) {
         return next(CustomErrorHandler.notFound("Support ticket not found"));
       }
 
@@ -712,7 +712,7 @@ const supportTicketController = {
         where: eq(supportTickets.id, ticketId),
       });
 
-      if (!ticketRecord) {
+      if (!ticketRecord || (req.user?.tenantId && ticketRecord.tenantId && String(ticketRecord.tenantId) !== String(req.user.tenantId))) {
         return next(CustomErrorHandler.notFound("Support ticket not found"));
       }
 
@@ -793,7 +793,7 @@ const supportTicketController = {
         where: eq(supportTickets.id, ticketId),
       });
 
-      if (!existing) {
+      if (!existing || (req.user?.tenantId && existing.tenantId && String(existing.tenantId) !== String(req.user.tenantId))) {
         return next(CustomErrorHandler.notFound("Support ticket not found"));
       }
 

@@ -325,7 +325,17 @@ const adminPlanController = {
       return res.status(200).json(
         ResponseHandler(200, "Subscription plan deleted successfully")
       );
-    } catch (error) {
+    } catch (error: unknown) {
+      const pgCode =
+        (error as { code?: string; cause?: { code?: string } })?.code ||
+        (error as { cause?: { code?: string } })?.cause?.code;
+      if (pgCode === "23503") {
+        return next(
+          CustomErrorHandler.badRequest(
+            "Cannot delete this plan because active subscriptions or payment records reference it. Deactivate the plan instead."
+          )
+        );
+      }
       console.error("Admin delete plan error:", error);
       return next(CustomErrorHandler.serverError());
     }

@@ -37,16 +37,17 @@ const caseTypeController = {
   },
   async createcaseType(req: Request, res: Response, next: NextFunction) {
     try {
-      const { name, description, isActive } = req.body;
+      const { description, isActive } = req.body;
+      const name = String(req.body.name ?? "").trim();
+      const id = req.user.tenantId;
+      if (!name) {
+        return next(CustomErrorHandler.badRequest("caseType name is required"));
+      }
       const slug = slugify(name, {
         lower: true,
         strict: true,
         trim: true,
       });
-      const id = req.user.tenantId;
-      if (!name) {
-        return next(CustomErrorHandler.badRequest("caseType name is required"));
-      }
 
       const existingcaseType = await db.query.caseTypes.findFirst({
         where: and(eq(caseTypes.tenantId, id), eq(caseTypes.slug, slug)),

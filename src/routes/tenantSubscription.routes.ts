@@ -13,6 +13,7 @@ router.get("/", auth,tenantSubscriptionController.getSubscription);
 
 router.get(
   "/:tenantId/status",
+  auth,
   tenantSubscriptionController.getSubscriptionStatus,
 );
 
@@ -20,17 +21,20 @@ router.get(
 
 router.post(
   "/:tenantId/payment-order",
+  auth,
   tenantSubscriptionController.createPaymentOrder,
 );
 
 router.post(
   "/:tenantId/verify-payment",
+  auth,
   tenantSubscriptionController.verifyPayment,
 );
 
 // CHANGE PLAN PREVIEW & PRORATION
 router.post(
   "/:tenantId/preview-transition",
+  auth,
   tenantSubscriptionController.previewTransition,
 );
 
@@ -38,12 +42,13 @@ router.post(
 // Upgrade / Downgrade
 // Effective NEXT billing cycle
 
-router.post("/:tenantId/change-plan", tenantSubscriptionController.changePlan);
+router.post("/:tenantId/change-plan", auth, tenantSubscriptionController.changePlan);
 
 // CANCEL SCHEDULED PLAN CHANGE
 
 router.delete(
   "/:tenantId/pending-plan",
+  auth,
   tenantSubscriptionController.cancelPendingPlan,
 );
 
@@ -51,6 +56,7 @@ router.delete(
 
 router.patch(
   "/:tenantId/auto-renew",
+  auth,
   tenantSubscriptionController.updateAutoRenew,
 );
 
@@ -58,6 +64,7 @@ router.patch(
 
 router.post(
   "/:tenantId/reactivate",
+  auth,
   tenantSubscriptionController.reactivateSubscription,
 );
 

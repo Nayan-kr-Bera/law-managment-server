@@ -286,8 +286,13 @@ const adminUserController = {
       await ensureAdminPermissionsInDb();
       const { systemTenant, headOffice } = await getOrCreateSystemTenant();
 
-      const hashedPassword = await bcrypt.hash(password, 10);
       const isSuperAdminRequested = roleSlug === "super_admin";
+      if (isSuperAdminRequested && !req.adminUser?.isSuperAdmin) {
+        return next(
+          CustomErrorHandler.forbidden("Only a Super Admin can create a Super Admin account")
+        );
+      }
+      const hashedPassword = await bcrypt.hash(password, 10);
       const shouldBeSupportAgent = isSupportAgent === true || roleSlug === "support_admin";
 
       const createdUser = await db.transaction(async (tx) => {
@@ -432,6 +437,11 @@ const adminUserController = {
       await ensureAdminPermissionsInDb();
       const currentAdminId = (req as Request & { user?: { id?: string } }).user?.id || null;
       const isSuperAdminRequested = roleSlug === "super_admin";
+      if (isSuperAdminRequested && !req.adminUser?.isSuperAdmin) {
+        return next(
+          CustomErrorHandler.forbidden("Only a Super Admin can grant Super Admin privileges")
+        );
+      }
 
       await db.transaction(async (tx) => {
         // 1. Update role if requested
@@ -511,9 +521,28 @@ const adminUserController = {
         return next(CustomErrorHandler.notFound("User not found"));
       }
 
+      if (!req.adminUser?.isSuperAdmin) {
+        const targetScope = await db.query.userScopes.findFirst({
+          where: eq(userScopes.userId, userId),
+        });
+        if (targetScope) {
+          const targetRoles = await db
+            .select({ slug: roles.slug })
+            .from(userRoles)
+            .innerJoin(roles, eq(userRoles.roleId, roles.id))
+            .where(eq(userRoles.scopeId, targetScope.id));
+          if (targetRoles.some((r) => r.slug === "super_admin")) {
+            return next(
+              CustomErrorHandler.forbidden("Only a Super Admin can modify a Super Admin account")
+            );
+          }
+        }
+      }
+
       await db
         .update(user)
         .set({
+          status: status === "active" ? "active" : "inactive",
           isEmailVerified: status === "active",
           updatedAt: new Date(),
         })

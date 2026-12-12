@@ -187,7 +187,6 @@ export const judgmentCreditGuard = async (
           .update(tenantSubscriptions)
           .set({
             aiDraftsUsedThisMonth: 0,
-            aiDraftAddonCredits: 0,
             aiDraftCycleResetDate: nextReset.toISOString().split("T")[0],
           })
           .where(eq(tenantSubscriptions.id, subscription.id));

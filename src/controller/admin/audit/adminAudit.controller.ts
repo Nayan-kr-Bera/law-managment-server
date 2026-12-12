@@ -10,13 +10,13 @@ import ResponseHandler from "../../../utils/responseHandler.js";
 const adminAuditController = {
   async getAuditLogs(req: Request, res: Response, next: NextFunction) {
     try {
-      const { entityType, page = "1", limit = "50" } = req.query as {
+      const { entityType, page = "1", limit = "200" } = req.query as {
         entityType?: string;
         page?: string;
         limit?: string;
       };
 
-      const limitNum = Math.min(100, Math.max(1, Number(limit) || 50));
+      const limitNum = Math.min(500, Math.max(1, Number(limit) || 200));
       const pageNum = Math.max(1, Number(page) || 1);
       const offset = (pageNum - 1) * limitNum;
 

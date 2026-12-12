@@ -52,22 +52,23 @@ const courtsController = {
   },
   async createcourts(req: Request, res: Response, next: NextFunction) {
     try {
-      const { name, courtType, state, district, isActive } = req.body;
+      const { courtType, state, district, isActive } = req.body;
+      const name = String(req.body.name ?? "").trim();
       const tenantId = req.user.tenantId;
-      const slug = slugify(name, {
-        lower: true,
-        strict: true,
-        trim: true,
-      });
-      if (!isValidCourtType(courtType)) {
-        return next(CustomErrorHandler.badRequest("Invalid court type"));
-      }
       if (!tenantId) {
         return next(CustomErrorHandler.badRequest("Tenant id is required"));
       }
       if (!name) {
         return next(CustomErrorHandler.badRequest("courts name is required"));
       }
+      if (!isValidCourtType(courtType)) {
+        return next(CustomErrorHandler.badRequest("Invalid court type"));
+      }
+      const slug = slugify(name, {
+        lower: true,
+        strict: true,
+        trim: true,
+      });
 
       const existingcourts = await db.query.courts.findFirst({
         where: and(eq(courts.slug, slug), eq(courts.tenantId, tenantId)),
@@ -83,8 +84,8 @@ const courtsController = {
         tenantId,
         isActive,
         courtType,
-        state: state.toLowerCase(),
-        district: district.toLowerCase(),
+        state: typeof state === "string" ? state.trim().toLowerCase() : "",
+        district: typeof district === "string" ? district.trim().toLowerCase() : "",
       });
 
       return res
@@ -99,16 +100,21 @@ const courtsController = {
     try {
       const { id } = req.params;
       const tenantId = req.user.tenantId;
-      const { name, courtType, state, district, isActive } = req.body;
+      const { courtType, state, district, isActive } = req.body;
+      const name = String(req.body.name ?? "").trim();
+
+      if (!id) {
+        return next(CustomErrorHandler.badRequest("courts id is required"));
+      }
+      if (!name) {
+        return next(CustomErrorHandler.badRequest("courts name is required"));
+      }
+
       const slug = slugify(name, {
         lower: true,
         strict: true,
         trim: true,
       });
-
-      if (!id) {
-        return next(CustomErrorHandler.badRequest("courts id is required"));
-      }
 
       const courtdata = await db.query.courts.findFirst({
         where: and(eq(courts.id, id), eq(courts.tenantId, tenantId)),

@@ -36,21 +36,22 @@ const policeStationController = {
   },
   async createpoliceStation(req: Request, res: Response, next: NextFunction) {
     try {
-      const { name, district, state } = req.body;
+      const { district, state } = req.body;
+      const name = String(req.body.name ?? "").trim();
       const tenantId = req.user.tenantId;
-      const slug = slugify(name, {
-        lower: true,
-        strict: true,
-        trim: true,
-      });
       if (!name) {
         return next(
           CustomErrorHandler.badRequest("policeStation name is required"),
         );
       }
+      const slug = slugify(name, {
+        lower: true,
+        strict: true,
+        trim: true,
+      });
 
       const existingpoliceStation = await db.query.policeStations.findFirst({
-        where: eq(policeStations.name, name),
+        where: and(eq(policeStations.slug, slug), eq(policeStations.tenantId, tenantId)),
       });
 
       if (existingpoliceStation) {
@@ -79,18 +80,25 @@ const policeStationController = {
     try {
       const { id } = req.params;
       const tenantId = req.user.tenantId;
-      const { name, district, state } = req.body;
-      const slug = slugify(name, {
-        lower: true,
-        strict: true,
-        trim: true,
-      });
+      const { district, state } = req.body;
+      const name = String(req.body.name ?? "").trim();
 
       if (!id) {
         return next(
           CustomErrorHandler.badRequest("policeStation id is required"),
         );
       }
+      if (!name) {
+        return next(
+          CustomErrorHandler.badRequest("policeStation name is required"),
+        );
+      }
+
+      const slug = slugify(name, {
+        lower: true,
+        strict: true,
+        trim: true,
+      });
 
       const policeStation = await db.query.policeStations.findFirst({
         where: and(

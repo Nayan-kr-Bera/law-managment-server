@@ -32,19 +32,19 @@ const companiesController = {
   },
   async createcompanie(req: Request, res: Response, next: NextFunction) {
     try {
-      const { name } = req.body;
+      const name = String(req.body.name ?? "").trim();
       const tenantId = req.user.tenantId;
+      if (!name) {
+        return next(CustomErrorHandler.badRequest("companie name is required"));
+      }
       const slug = slugify(name, {
         lower: true,
         strict: true,
         trim: true,
       });
-      if (!name) {
-        return next(CustomErrorHandler.badRequest("companie name is required"));
-      }
 
       const existingcompanie = await db.query.companies.findFirst({
-        where: eq(companies.slug, slug),
+        where: and(eq(companies.slug, slug), eq(companies.tenantId, tenantId)),
       });
 
       if (existingcompanie) {
@@ -69,15 +69,18 @@ const companiesController = {
     try {
       const { id } = req.params;
       const tenantId = req.user.tenantId;
-      const { name } = req.body;
+      const name = String(req.body.name ?? "").trim();
+      if (!id) {
+        return next(CustomErrorHandler.badRequest("companie id is required"));
+      }
+      if (!name) {
+        return next(CustomErrorHandler.badRequest("companie name is required"));
+      }
       const slug = slugify(name, {
         lower: true,
         strict: true,
         trim: true,
       });
-      if (!id) {
-        return next(CustomErrorHandler.badRequest("companie id is required"));
-      }
 
       const companie = await db.query.companies.findFirst({
         where: and(eq(companies.id, id), eq(companies.tenantId, tenantId)),

@@ -481,6 +481,22 @@ const clientPortalController = {
         );
       }
 
+      const clientId = req.clientUser?.clientId;
+      if (!clientId) {
+        return next(CustomErrorHandler.unAuthorized("Client ID not found"));
+      }
+
+      const link = await db.query.caseClients.findFirst({
+        where: and(
+          eq(caseClients.caseId, caseId),
+          eq(caseClients.clientId, clientId),
+        ),
+      });
+
+      if (!link) {
+        return next(CustomErrorHandler.notFound("Case not found"));
+      }
+
       const notes = await db.query.caseNotes.findMany({
         where: and(eq(caseNotes.caseId, caseId), eq(caseNotes.isPrivate, false)),
         orderBy: [desc(caseNotes.createdAt)],
@@ -812,6 +828,7 @@ const clientPortalController = {
         paymentMethod = "Razorpay (Online)",
         razorpayPaymentId,
         razorpayOrderId,
+        razorpaySignature,
         hearingNotes,
       } = req.body;
       const receiptNo = `RCPT-2026-${Math.floor(1000 + Math.random() * 9000)}`;
@@ -827,6 +844,58 @@ const clientPortalController = {
           CustomErrorHandler.badRequest(
             "Clients cannot self-certify offline cash/cheque payments. Please pay online via Razorpay or deposit funds at the advocate chamber."
           )
+        );
+      }
+
+      if (!razorpayPaymentId || !razorpayOrderId || !razorpaySignature) {
+        return next(
+          CustomErrorHandler.badRequest(
+            "Razorpay payment verification fields (paymentId, orderId, signature) are required."
+          )
+        );
+      }
+
+      const isValidSignature = razorpayService.verifyPayment({
+        razorpayOrderId,
+        razorpayPaymentId,
+        razorpaySignature,
+      });
+
+      if (!isValidSignature) {
+        return next(
+          CustomErrorHandler.badRequest("Invalid Razorpay payment signature.")
+        );
+      }
+
+      const verifiedRzpPayment = await razorpayService.getPayment(razorpayPaymentId);
+      if (
+        verifiedRzpPayment.order_id &&
+        verifiedRzpPayment.order_id !== razorpayOrderId
+      ) {
+        return next(
+          CustomErrorHandler.badRequest("Payment does not match Razorpay order.")
+        );
+      }
+      if (
+        verifiedRzpPayment.status !== "captured" &&
+        verifiedRzpPayment.status !== "authorized"
+      ) {
+        return next(
+          CustomErrorHandler.badRequest(
+            `Payment is not completed. Current status: ${verifiedRzpPayment.status}`
+          )
+        );
+      }
+
+      const verifiedPaymentMethod = `Razorpay (Online) - Ref: ${razorpayPaymentId}`;
+
+      // Idempotency check: prevent duplicate recording of the same Razorpay payment
+      const existingPayment = await db.query.payments.findFirst({
+        where: eq(payments.paymentMethod, verifiedPaymentMethod),
+      });
+      if (existingPayment) {
+        return next(
+          CustomErrorHandler.badRequest("This Razorpay payment has already been recorded.")
         );
       }
 
@@ -855,15 +924,13 @@ const clientPortalController = {
         return next(CustomErrorHandler.badRequest("This invoice has already been settled and paid in full"));
       }
 
-      let payAmount = remainingDue;
-      if (amount && Number(amount) > 0) {
+      const rzpPaidAmount = Number(verifiedRzpPayment.amount) / 100;
+      let payAmount = rzpPaidAmount > 0 ? Math.min(rzpPaidAmount, remainingDue) : remainingDue;
+      if (rzpPaidAmount <= 0 && amount && Number(amount) > 0) {
         payAmount = Math.min(Number(amount), remainingDue);
       }
 
       const isPartPayment = payAmount < remainingDue - 0.01;
-      const verifiedPaymentMethod = razorpayPaymentId
-        ? `Razorpay (Online) - Ref: ${razorpayPaymentId}`
-        : "Razorpay (Online)";
 
       // 1. Insert into payments table
       const [newPayment] = await db
@@ -1228,7 +1295,8 @@ const clientPortalController = {
         where: eq(supportTickets.id, ticketId),
       });
 
-      if (!ticket) {
+      const clientId = req.clientUser?.clientId;
+      if (!ticket || (clientId && ticket.clientId && String(ticket.clientId) !== String(clientId))) {
         return next(CustomErrorHandler.notFound("Support ticket not found"));
       }
 
@@ -1284,7 +1352,8 @@ const clientPortalController = {
         where: eq(supportTickets.id, ticketId),
       });
 
-      if (!ticket) {
+      const clientId = req.clientUser?.clientId;
+      if (!ticket || (clientId && ticket.clientId && String(ticket.clientId) !== String(clientId))) {
         return next(CustomErrorHandler.notFound("Support ticket not found"));
       }
 

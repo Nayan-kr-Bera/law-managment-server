@@ -347,6 +347,19 @@ const advocatesController = {
         });
       }
 
+      const requesterTenantId = req.user?.tenantId;
+      const belongsToTenant =
+        !requesterTenantId ||
+        (advocate.user.scopes || []).some(
+          (s) => String(s.tenantId) === String(requesterTenantId),
+        );
+      if (!belongsToTenant) {
+        return res.status(404).json({
+          success: false,
+          message: "Advocate not found",
+        });
+      }
+
       if (email && email !== advocate.user.email) {
         const existingEmail = await db.query.user.findFirst({
           where: eq(users.email, email),
@@ -610,7 +623,13 @@ const advocatesController = {
             caseId: caseAdvocates.caseId,
           })
           .from(caseAdvocates)
-          .where(eq(caseAdvocates.advocateId, advocateId));
+          .innerJoin(cases, eq(cases.id, caseAdvocates.caseId))
+          .where(
+            and(
+              eq(caseAdvocates.advocateId, advocateId),
+              eq(cases.tenantId, tenantId),
+            ),
+          );
 
         const existingCaseIds = new Set(
           existingAssignments.map((a) => a.caseId),

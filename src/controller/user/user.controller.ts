@@ -32,7 +32,7 @@ const userController = {
       }
 
       const userList = await db
-        .select({
+        .selectDistinct({
           id: users.id,
           name: users.name,
           email: users.email,
@@ -46,7 +46,8 @@ const userController = {
           updatedAt: users.updatedAt,
         })
         .from(users)
-        .where(and(...conditions));
+        .innerJoin(userScopes, eq(userScopes.userId, users.id))
+        .where(and(...conditions, eq(userScopes.tenantId, tenantId)));
 
       return res.status(200).json({
         success: true,
@@ -62,6 +63,21 @@ const userController = {
     try {
       const { id } = req.params;
 
+      const requesterId = req.user?.userId;
+      const tenantId = req.user?.tenantId;
+      if (id !== requesterId) {
+        if (!tenantId) {
+          return next(CustomErrorHandler.forbidden("Access denied"));
+        }
+        const [scope] = await db
+          .select({ id: userScopes.id })
+          .from(userScopes)
+          .where(and(eq(userScopes.userId, id), eq(userScopes.tenantId, tenantId)))
+          .limit(1);
+        if (!scope) {
+          return next(CustomErrorHandler.notFound("User not found"));
+        }
+      }
       const user = await db.query.user.findFirst({
         where: and(eq(users.id, id), isNull(users.deletedAt)),
         columns: {
@@ -103,6 +119,21 @@ const userController = {
     try {
       const { id } = req.params;
       const { name, email, phone } = req.body;
+      const requesterId = req.user?.userId;
+      const tenantId = req.user?.tenantId;
+      if (id !== requesterId) {
+        if (!tenantId) {
+          return next(CustomErrorHandler.forbidden("Access denied"));
+        }
+        const [scope] = await db
+          .select({ id: userScopes.id })
+          .from(userScopes)
+          .where(and(eq(userScopes.userId, id), eq(userScopes.tenantId, tenantId)))
+          .limit(1);
+        if (!scope) {
+          return next(CustomErrorHandler.forbidden("You do not have permission to update this user"));
+        }
+      }
 
       const existingUser = await db.query.user.findFirst({
         where: and(eq(users.id, id), isNull(users.deletedAt)),
@@ -180,6 +211,18 @@ const userController = {
     try {
       const { id } = req.params;
       const { status } = req.body;
+      const tenantId = req.user?.tenantId;
+      if (!tenantId) {
+        return next(CustomErrorHandler.forbidden("Access denied"));
+      }
+      const [scope] = await db
+        .select({ id: userScopes.id })
+        .from(userScopes)
+        .where(and(eq(userScopes.userId, id), eq(userScopes.tenantId, tenantId)))
+        .limit(1);
+      if (!scope) {
+        return next(CustomErrorHandler.notFound("User not found"));
+      }
 
       if (!status) {
         return next(CustomErrorHandler.badRequest("Status is required"));
@@ -218,6 +261,18 @@ const userController = {
     try {
       const { id } = req.params;
 
+      const tenantId = req.user?.tenantId;
+      if (!tenantId) {
+        return next(CustomErrorHandler.forbidden("Access denied"));
+      }
+      const [scope] = await db
+        .select({ id: userScopes.id })
+        .from(userScopes)
+        .where(and(eq(userScopes.userId, id), eq(userScopes.tenantId, tenantId)))
+        .limit(1);
+      if (!scope) {
+        return next(CustomErrorHandler.notFound("User not found"));
+      }
       const existingUser = await db.query.user.findFirst({
         where: and(eq(users.id, id), isNull(users.deletedAt)),
         columns: {
@@ -270,7 +325,7 @@ const userController = {
       const userId = req.user.userId;
 
       const userTenants = await db
-        .select({
+        .selectDistinct({
           id: tenants.id,
           name: tenants.name,
           slug: tenants.slug,

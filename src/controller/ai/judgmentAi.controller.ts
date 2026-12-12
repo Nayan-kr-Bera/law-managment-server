@@ -599,23 +599,32 @@ const judgmentAiController = {
         return next(CustomErrorHandler.badRequest("Invalid payment signature verification"));
       }
 
-      let verifiedCredits = Number(credits);
-      let verifiedAmount = Number(amount);
+      const alreadyProcessed = await db.query.subscriptionPaymentHistory.findFirst({
+        where: eq(subscriptionPaymentHistory.receiptUrl, razorpay_payment_id),
+      });
+      if (alreadyProcessed) {
+        return next(CustomErrorHandler.badRequest("This payment has already been processed"));
+      }
 
-      try {
-        const rzpOrder = await razorpayService.getOrder(razorpay_order_id);
-        const orderNotes = (rzpOrder?.notes || {}) as Record<string, string>;
-        if (orderNotes.tenantId && orderNotes.tenantId !== tenantId) {
-          return next(CustomErrorHandler.forbidden("Order tenant mismatch"));
-        }
-        const notesCredits = parseInt(orderNotes.credits || "0", 10);
-        if (notesCredits >= CREDITS_PER_JUDGMENT_REPORT) {
-          verifiedCredits = notesCredits;
-        }
-        if (typeof rzpOrder?.amount === "number" && rzpOrder.amount > 0) {
-          verifiedAmount = Math.round(rzpOrder.amount) / 100;
-        }
-      } catch {}
+      const rzpPayment = await razorpayService.getPayment(razorpay_payment_id);
+      if (rzpPayment.order_id && rzpPayment.order_id !== razorpay_order_id) {
+        return next(CustomErrorHandler.badRequest("Payment does not belong to this order"));
+      }
+      if (rzpPayment.status !== "captured" && rzpPayment.status !== "authorized") {
+        return next(CustomErrorHandler.badRequest(`Payment is not completed. Current status: ${rzpPayment.status}`));
+      }
+
+      const rzpOrder = await razorpayService.getOrder(razorpay_order_id);
+      const orderNotes = (rzpOrder?.notes || {}) as Record<string, string>;
+      if (orderNotes.tenantId && String(orderNotes.tenantId) !== String(tenantId)) {
+        return next(CustomErrorHandler.forbidden("Order tenant mismatch"));
+      }
+
+      const verifiedCredits = parseInt(orderNotes.credits || "0", 10);
+      const verifiedAmount =
+        typeof rzpOrder?.amount === "number" && rzpOrder.amount > 0
+          ? Math.round(rzpOrder.amount) / 100
+          : 0;
 
       if (!verifiedCredits || verifiedCredits < CREDITS_PER_JUDGMENT_REPORT) {
         return next(CustomErrorHandler.badRequest("Invalid credit quantity in order"));
@@ -642,7 +651,7 @@ const judgmentAiController = {
         currency: "INR",
         status: "paid",
         paymentMethod: "razorpay",
-        receiptUrl: null,
+        receiptUrl: razorpay_payment_id,
         transactionDate: new Date(),
       });
 

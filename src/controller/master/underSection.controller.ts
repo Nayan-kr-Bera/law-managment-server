@@ -36,27 +36,42 @@ const underSectionController = {
   },
   async createunderSection(req: Request, res: Response, next: NextFunction) {
     try {
-      const { actName, section, description } = req.body;
+      const actName = String(req.body.actName ?? "").trim();
+      const section = String(req.body.section ?? "").trim();
+      const description =
+        req.body.description !== undefined && req.body.description !== null
+          ? String(req.body.description).trim()
+          : "";
       const tenantId = req.user.tenantId;
-      const slug = slugify(actName, {
+
+      if (!actName) {
+        return next(
+          CustomErrorHandler.badRequest("Act Name is required"),
+        );
+      }
+
+      if (!section) {
+        return next(
+          CustomErrorHandler.badRequest("Section is required"),
+        );
+      }
+
+      const slug = slugify(`${actName} ${section}`, {
         lower: true,
         strict: true,
         trim: true,
       });
 
-      if (!actName) {
-        return next(
-          CustomErrorHandler.badRequest("underSection actName is required"),
-        );
-      }
-
       const existingunderSection = await db.query.underSections.findFirst({
-        where: eq(underSections.slug, slug),
+        where: and(
+          eq(underSections.slug, slug),
+          eq(underSections.tenantId, tenantId),
+        ),
       });
 
       if (existingunderSection) {
         return next(
-          CustomErrorHandler.badRequest("underSection already exists"),
+          CustomErrorHandler.badRequest("Under Section already exists"),
         );
       }
 
@@ -65,12 +80,12 @@ const underSectionController = {
         section,
         slug,
         tenantId,
-        description,
+        description: description || null,
       });
 
       return res
         .status(201)
-        .send(ResponseHandler(201, "underSection created successfully"));
+        .send(ResponseHandler(201, "Under Section created successfully"));
     } catch (error) {
       console.log(error);
       return next(CustomErrorHandler.serverError());
@@ -80,17 +95,36 @@ const underSectionController = {
     try {
       const { id } = req.params;
       const tenantId = req.user.tenantId;
-      const { actName, section, description } = req.body;
-      const slug = slugify(actName, {
+      const actName = String(req.body.actName ?? "").trim();
+      const section = String(req.body.section ?? "").trim();
+      const description =
+        req.body.description !== undefined && req.body.description !== null
+          ? String(req.body.description).trim()
+          : "";
+
+      if (!id) {
+        return next(
+          CustomErrorHandler.badRequest("Under Section id is required"),
+        );
+      }
+
+      if (!actName) {
+        return next(
+          CustomErrorHandler.badRequest("Act Name is required"),
+        );
+      }
+
+      if (!section) {
+        return next(
+          CustomErrorHandler.badRequest("Section is required"),
+        );
+      }
+
+      const slug = slugify(`${actName} ${section}`, {
         lower: true,
         strict: true,
         trim: true,
       });
-      if (!id) {
-        return next(
-          CustomErrorHandler.badRequest("underSection id is required"),
-        );
-      }
 
       const underSection = await db.query.underSections.findFirst({
         where: and(
@@ -100,7 +134,7 @@ const underSectionController = {
       });
 
       if (!underSection) {
-        return next(CustomErrorHandler.notFound("underSection not found"));
+        return next(CustomErrorHandler.notFound("Under Section not found"));
       }
       if (slug && slug !== underSection.slug) {
         const duplicateName = await db.query.underSections.findFirst({
@@ -114,7 +148,7 @@ const underSectionController = {
         if (duplicateName) {
           return next(
             CustomErrorHandler.badRequest(
-              "underSection actName already exists",
+              "Under Section already exists",
             ),
           );
         }
@@ -125,13 +159,13 @@ const underSectionController = {
           actName,
           section,
           slug,
-          description,
+          description: description || null,
         })
         .where(eq(underSections.id, id));
 
       return res
         .status(200)
-        .send(ResponseHandler(200, "underSection updated successfully"));
+        .send(ResponseHandler(200, "Under Section updated successfully"));
     } catch (error) {
       console.error(error);
       return next(CustomErrorHandler.serverError());
@@ -143,7 +177,7 @@ const underSectionController = {
       const tenantId = req.user.tenantId;
 
       if (!id) {
-        return next(CustomErrorHandler.badRequest("Case Type id is required"));
+        return next(CustomErrorHandler.badRequest("Under Section id is required"));
       }
 
       const underSection = await db.query.underSections.findFirst({
@@ -154,7 +188,7 @@ const underSectionController = {
       });
 
       if (!underSection) {
-        return next(CustomErrorHandler.notFound("Case Type not found"));
+        return next(CustomErrorHandler.notFound("Under Section not found"));
       }
 
       const assignedCase = await db.query.cases.findFirst({
@@ -164,7 +198,7 @@ const underSectionController = {
       if (assignedCase) {
         return next(
           CustomErrorHandler.badRequest(
-            "Case Type is assigned to one or more cases. Remove or update those cases first.",
+            "Under Section is assigned to one or more cases. Remove or update those cases first.",
           ),
         );
       }
@@ -177,7 +211,7 @@ const underSectionController = {
 
       return res
         .status(200)
-        .send(ResponseHandler(200, "Case Type deleted successfully"));
+        .send(ResponseHandler(200, "Under Section deleted successfully"));
     } catch (error) {
       console.error(error);
       return next(CustomErrorHandler.serverError());

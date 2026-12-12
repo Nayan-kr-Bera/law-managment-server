@@ -11,7 +11,10 @@ import CustomErrorHandler from "../../utils/customErrorHandler.js";
 const subscriptionPaymentController = {
   async getPayments(req: Request, res: Response, next: NextFunction) {
     try {
-      const { tenantId } = req.params;
+      const tenantId = req.user?.tenantId ? String(req.user.tenantId) : req.params.tenantId;
+      if (req.params.tenantId && req.user?.tenantId && String(req.params.tenantId) !== String(req.user.tenantId)) {
+        return next(CustomErrorHandler.forbidden("Access denied for this tenant's payment history"));
+      }
 
       if (!tenantId) {
         return next(CustomErrorHandler.badRequest("Tenant id is required"));
@@ -42,7 +45,11 @@ const subscriptionPaymentController = {
 
   async getPaymentById(req: Request, res: Response, next: NextFunction) {
     try {
-      const { tenantId, id } = req.params;
+      const { tenantId: paramTenantId, id } = req.params;
+      const tenantId = req.user?.tenantId ? String(req.user.tenantId) : paramTenantId;
+      if (paramTenantId && req.user?.tenantId && String(paramTenantId) !== String(req.user.tenantId)) {
+        return next(CustomErrorHandler.forbidden("Access denied for this tenant's payment"));
+      }
 
       if (!tenantId || !id) {
         return next(

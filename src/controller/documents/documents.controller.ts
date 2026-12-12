@@ -740,35 +740,62 @@ const caseDocumentController = {
         return next(CustomErrorHandler.badRequest("Invalid payment signature verification"));
       }
 
+      const alreadyProcessed = await db.query.subscriptionPaymentHistory.findFirst({
+        where: eq(subscriptionPaymentHistory.receiptUrl, razorpay_payment_id),
+      });
+      if (alreadyProcessed) {
+        return next(CustomErrorHandler.badRequest("This payment has already been processed"));
+      }
+
+      const rzpPayment = await razorpayService.getPayment(razorpay_payment_id);
+      if (rzpPayment.order_id && rzpPayment.order_id !== razorpay_order_id) {
+        return next(CustomErrorHandler.badRequest("Payment does not belong to this order"));
+      }
+      if (rzpPayment.status !== "captured" && rzpPayment.status !== "authorized") {
+        return next(CustomErrorHandler.badRequest(`Payment is not completed. Current status: ${rzpPayment.status}`));
+      }
+
+      const rzpOrder = await razorpayService.getOrder(razorpay_order_id);
+      const orderNotes = (rzpOrder?.notes || {}) as Record<string, string>;
+      if (orderNotes.tenantId && String(orderNotes.tenantId) !== String(tenantId)) {
+        return next(CustomErrorHandler.forbidden("Order tenant mismatch"));
+      }
+
+      const verifiedCredits = parseInt(orderNotes.credits || "0", 10);
+      if (!verifiedCredits || verifiedCredits <= 0) {
+        return next(CustomErrorHandler.badRequest("Invalid OCR credit quantity in order"));
+      }
+
       await db
         .update(tenantSubscriptions)
         .set({
-          ocrAddonCredits: sql`${tenantSubscriptions.ocrAddonCredits} + ${credits}`,
+          ocrAddonCredits: sql`${tenantSubscriptions.ocrAddonCredits} + ${verifiedCredits}`,
         })
         .where(eq(tenantSubscriptions.tenantId, tenantId));
 
-      const subtotal = Math.round(credits * OCR_CREDIT_RATE_INR * 100) / 100;
+      const subtotal = Math.round(verifiedCredits * OCR_CREDIT_RATE_INR * 100) / 100;
       const gstAmount = Math.round(subtotal * (OCR_CREDIT_GST_PERCENT / 100) * 100) / 100;
-      const finalAmount = amount || Math.round((subtotal + gstAmount) * 100) / 100;
-      const pagesCount = Math.floor(credits / OCR_CREDITS_PER_PAGE);
+      const orderAmountInr = typeof rzpOrder?.amount === "number" && rzpOrder.amount > 0 ? Math.round(rzpOrder.amount) / 100 : 0;
+      const finalAmount = orderAmountInr || Math.round((subtotal + gstAmount) * 100) / 100;
+      const pagesCount = Math.floor(verifiedCredits / OCR_CREDITS_PER_PAGE);
       const invoiceNumber = `INV-OCR-${Date.now().toString().slice(-8)}`;
 
       await db.insert(subscriptionPaymentHistory).values({
         tenantId,
         invoiceNumber,
         planId: null,
-        planName: `OCR Brief Addon: ${credits} Credits (${pagesCount} Pages) [+18% GST]`,
+        planName: `OCR Brief Addon: ${verifiedCredits} Credits (${pagesCount} Pages) [+18% GST]`,
         amount: finalAmount.toString(),
         currency: "INR",
         status: "paid",
         paymentMethod: "razorpay",
-        receiptUrl: null,
+        receiptUrl: razorpay_payment_id,
         transactionDate: new Date(),
       });
 
       return res.status(200).send(
-        ResponseHandler(200, `Successfully purchased ${credits} OCR credits (${pagesCount} Pages)!`, {
-          creditsAdded: credits,
+        ResponseHandler(200, `Successfully purchased ${verifiedCredits} OCR credits (${pagesCount} Pages)!`, {
+          creditsAdded: verifiedCredits,
           pagesAdded: pagesCount,
           invoiceNumber,
         }),

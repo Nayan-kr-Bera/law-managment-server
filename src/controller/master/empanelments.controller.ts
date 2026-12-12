@@ -36,21 +36,22 @@ const empanelmentsController = {
   },
   async createempanelments(req: Request, res: Response, next: NextFunction) {
     try {
-      const { name, description, isActive } = req.body;
+      const { description, isActive } = req.body;
+      const name = String(req.body.name ?? "").trim();
       const tenantId = req.user.tenantId;
-      const slug = slugify(name, {
-        lower: true,
-        strict: true,
-        trim: true,
-      });
       if (!name) {
         return next(
           CustomErrorHandler.badRequest("empanelments name is required"),
         );
       }
+      const slug = slugify(name, {
+        lower: true,
+        strict: true,
+        trim: true,
+      });
 
       const existingempanelments = await db.query.empanelments.findFirst({
-        where: eq(empanelments.slug, slug),
+        where: and(eq(empanelments.slug, slug), eq(empanelments.tenantId, tenantId)),
       });
 
       if (existingempanelments) {
@@ -79,18 +80,25 @@ const empanelmentsController = {
     try {
       const { id } = req.params;
       const tenantId = req.user.tenantId;
-      const { name, description, isActive } = req.body;
-      const slug = slugify(name, {
-        lower: true,
-        strict: true,
-        trim: true,
-      });
+      const { description, isActive } = req.body;
+      const name = String(req.body.name ?? "").trim();
 
       if (!id) {
         return next(
           CustomErrorHandler.badRequest("empanelments id is required"),
         );
       }
+      if (!name) {
+        return next(
+          CustomErrorHandler.badRequest("empanelments name is required"),
+        );
+      }
+
+      const slug = slugify(name, {
+        lower: true,
+        strict: true,
+        trim: true,
+      });
 
       const empanelmentsdata = await db.query.empanelments.findFirst({
         where: and(

@@ -30,12 +30,15 @@ export const errorHandler = (
   }
 
   if (err instanceof Error) {
+    console.error("[UnhandledError]", req.method, req.originalUrl, err);
+    const isProd = process.env.NODE_ENV === "production";
     return res.status(500).json({
       success: false,
-      message: err.message,
+      message: isProd ? "Internal Server Error" : err.message,
     });
   }
 
+  console.error("[UnknownError]", req.method, req.originalUrl, err);
   return res.status(500).json({
     success: false,
     message: "Internal Server Error",

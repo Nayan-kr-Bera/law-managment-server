@@ -368,7 +368,20 @@ const hearingController = {
         },
       });
 
-      if (!existingHearing) {
+      if (!existingHearing || !existingHearing.caseId) {
+        return next(CustomErrorHandler.notFound("Hearing not found"));
+      }
+
+      const existingCase = await db.query.cases.findFirst({
+        where: and(
+          eq(cases.id, existingHearing.caseId),
+          eq(cases.tenantId, tenantId),
+          isNull(cases.deletedAt),
+        ),
+        columns: { id: true },
+      });
+
+      if (!existingCase) {
         return next(CustomErrorHandler.notFound("Hearing not found"));
       }
 

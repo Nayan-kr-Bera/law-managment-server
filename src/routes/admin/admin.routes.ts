@@ -107,8 +107,8 @@ router.get("/audit-logs", adminAuth, adminPermissionGuard("admin.audit.read"), a
    BARE ACTS & LEGISLATION REPOSITORY (ADMIN CURATION & SEEDING)
    ========================================================================= */
 // IndiaCode Live Integration (Search, Preview, 1-Click DB Import & Bulk All-Acts Sync)
-router.get("/bare-acts/indiacode/search", adminBareActController.searchIndiaCode);
-router.get("/bare-acts/indiacode/preview/:actSlug", adminBareActController.previewIndiaCodeAct);
+router.get("/bare-acts/indiacode/search", adminAuth, adminPermissionGuard("admin.bare_acts.read"), adminBareActController.searchIndiaCode);
+router.get("/bare-acts/indiacode/preview/:actSlug", adminAuth, adminPermissionGuard("admin.bare_acts.read"), adminBareActController.previewIndiaCodeAct);
 router.post("/bare-acts/indiacode/import", adminAuth, adminPermissionGuard("admin.bare_acts.manage"), adminBareActController.importFromIndiaCode);
 router.post("/bare-acts/indiacode/import-all", adminAuth, adminPermissionGuard("admin.bare_acts.manage"), adminBareActController.startBulkIngestAll);
 router.get("/bare-acts/indiacode/import-all/status", adminAuth, adminPermissionGuard("admin.bare_acts.read"), adminBareActController.getBulkIngestStatus);

@@ -52,6 +52,27 @@ const contactUsController = {
     }
   },
 
+  async getMyMessages(req: Request, res: Response, next: NextFunction) {
+    try {
+      const clientEmail = req.clientUser?.email?.trim().toLowerCase();
+      if (!clientEmail) {
+        return next(CustomErrorHandler.unAuthorized("Client email not found in session."));
+      }
+
+      const records = await db.query.contactUsMessages.findMany({
+        where: eq(contactUsMessages.email, clientEmail),
+        orderBy: (t, { desc }) => [desc(t.createdAt)],
+      });
+
+      return res
+        .status(200)
+        .json(ResponseHandler(200, "Contact inquiries fetched successfully", records));
+    } catch (error) {
+      console.error("Get my contact inquiries error:", error);
+      return next(CustomErrorHandler.serverError());
+    }
+  },
+
   async getAllMessages(req: Request, res: Response, next: NextFunction) {
     try {
       const statusFilter = req.query.status as string;

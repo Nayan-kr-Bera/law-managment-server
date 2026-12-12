@@ -183,7 +183,13 @@ export const invoicesController = {
           invoiceId: newInvoice.id,
           description: item.description || "Legal Services",
           quantity: item.quantity || 1,
-          price: String(item.amount ?? item.price ?? 0),
+          price: String(
+            item.price !== undefined
+              ? item.price
+              : item.amount !== undefined
+                ? Number(item.amount) / (item.quantity || 1)
+                : 0,
+          ),
         }));
         await db.insert(invoiceItems).values(itemRows);
       }
@@ -333,7 +339,13 @@ export const invoicesController = {
             invoiceId: id,
             description: item.description || "Legal Services",
             quantity: item.quantity || 1,
-            price: String(item.amount ?? item.price ?? 0),
+            price: String(
+              item.price !== undefined
+                ? item.price
+                : item.amount !== undefined
+                  ? Number(item.amount) / (item.quantity || 1)
+                  : 0,
+            ),
           }));
           await db.insert(invoiceItems).values(itemRows);
         }
@@ -628,7 +640,7 @@ export const invoicesController = {
         },
       });
 
-      if (!existing) {
+      if (!existing || (req.user?.tenantId && existing.invoice?.tenantId && String(existing.invoice.tenantId) !== String(req.user.tenantId))) {
         return next(CustomErrorHandler.notFound("Payment receipt not found"));
       }
 
@@ -697,7 +709,7 @@ export const invoicesController = {
         },
       });
 
-      if (!existing) {
+      if (!existing || (req.user?.tenantId && existing.invoice?.tenantId && String(existing.invoice.tenantId) !== String(req.user.tenantId))) {
         return next(CustomErrorHandler.notFound("Payment receipt not found"));
       }
 

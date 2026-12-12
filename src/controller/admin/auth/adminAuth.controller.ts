@@ -280,7 +280,7 @@ const adminAuthController = {
           .from(permissions);
         adminPermissions = allPerms.map((p) => p.code);
       } else {
-        const perms =
+        const rolePerms =
           roleIds.length > 0
             ? await db
                 .select({
@@ -294,9 +294,27 @@ const adminAuthController = {
                 )
                 .where(inArray(rolePermissions.roleId, roleIds))
             : [];
-        adminPermissions = perms
-          .filter((p) => p.isAdminPortal)
-          .map((p) => p.code);
+
+        const directUserPerms = scope
+          ? await db
+              .select({
+                code: permissions.code,
+                isAdminPortal: permissions.isAdminPortal,
+              })
+              .from(userPermissions)
+              .innerJoin(
+                permissions,
+                eq(userPermissions.permissionId, permissions.id)
+              )
+              .where(eq(userPermissions.scopeId, scope.id))
+          : [];
+
+        adminPermissions = [
+          ...new Set([
+            ...rolePerms.filter((p) => p.isAdminPortal).map((p) => p.code),
+            ...directUserPerms.filter((p) => p.isAdminPortal).map((p) => p.code),
+          ]),
+        ];
       }
 
       const payload: IAdminJwtPayload = {

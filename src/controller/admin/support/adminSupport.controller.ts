@@ -1333,6 +1333,9 @@ const adminSupportController = {
         assignedAgent = await findOptimalOnlineSupportAgent();
 
         if (ticketId) {
+          const tenantFilter = !req.adminUser && req.user?.tenantId
+            ? and(eq(supportTickets.id, ticketId), eq(supportTickets.tenantId, req.user.tenantId))
+            : eq(supportTickets.id, ticketId);
           const [updated] = await db
             .update(supportTickets)
             .set({
@@ -1343,7 +1346,7 @@ const adminSupportController = {
               priority: aiResult.suggestedPriority,
               updatedAt: new Date(),
             })
-            .where(eq(supportTickets.id, ticketId))
+            .where(tenantFilter)
             .returning();
           ticketRef = updated as Record<string, unknown>;
         } else {
@@ -1385,6 +1388,9 @@ const adminSupportController = {
 
       // 3. If user confirmed problem solved and requested ticket closure
       if (aiResult.isTicketClosed && ticketId) {
+        const tenantFilter = !req.adminUser && req.user?.tenantId
+          ? and(eq(supportTickets.id, ticketId), eq(supportTickets.tenantId, req.user.tenantId))
+          : eq(supportTickets.id, ticketId);
         const [closed] = await db
           .update(supportTickets)
           .set({
@@ -1393,7 +1399,7 @@ const adminSupportController = {
             resolvedAt: new Date(),
             updatedAt: new Date(),
           })
-          .where(eq(supportTickets.id, ticketId))
+          .where(tenantFilter)
           .returning();
         ticketRef = closed as Record<string, unknown>;
       }

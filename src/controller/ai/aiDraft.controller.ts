@@ -385,16 +385,31 @@ const aiDraftController = {
         return next(CustomErrorHandler.badRequest("Invalid payment signature verification"));
       }
 
-      try {
-        const rzpOrder = await razorpayService.getOrder(razorpay_order_id);
-        const orderNotes = (rzpOrder?.notes || {}) as Record<string, string>;
-        if (orderNotes.tenantId && orderNotes.tenantId !== tenantId) {
-          return next(CustomErrorHandler.forbidden("Order tenant mismatch"));
-        }
-        if (orderNotes.packId && AI_CREDIT_PACKS[orderNotes.packId]) {
-          pack = AI_CREDIT_PACKS[orderNotes.packId];
-        }
-      } catch {}
+      const alreadyProcessed = await db.query.subscriptionPaymentHistory.findFirst({
+        where: eq(subscriptionPaymentHistory.receiptUrl, razorpay_payment_id),
+      });
+      if (alreadyProcessed) {
+        return next(CustomErrorHandler.badRequest("This payment has already been processed"));
+      }
+
+      const rzpPayment = await razorpayService.getPayment(razorpay_payment_id);
+      if (rzpPayment.order_id && rzpPayment.order_id !== razorpay_order_id) {
+        return next(CustomErrorHandler.badRequest("Payment does not belong to this order"));
+      }
+      if (rzpPayment.status !== "captured" && rzpPayment.status !== "authorized") {
+        return next(CustomErrorHandler.badRequest(`Payment is not completed. Current status: ${rzpPayment.status}`));
+      }
+
+      const rzpOrder = await razorpayService.getOrder(razorpay_order_id);
+      const orderNotes = (rzpOrder?.notes || {}) as Record<string, string>;
+      if (orderNotes.tenantId && String(orderNotes.tenantId) !== String(tenantId)) {
+        return next(CustomErrorHandler.forbidden("Order tenant mismatch"));
+      }
+      if (orderNotes.packId && AI_CREDIT_PACKS[orderNotes.packId]) {
+        pack = AI_CREDIT_PACKS[orderNotes.packId];
+      } else {
+        return next(CustomErrorHandler.badRequest("Invalid AI credit pack in order"));
+      }
 
       if (!pack) {
         return next(CustomErrorHandler.badRequest("Invalid credit pack ID"));
@@ -417,7 +432,7 @@ const aiDraftController = {
         currency: "INR",
         status: "paid",
         paymentMethod: "razorpay",
-        receiptUrl: null,
+        receiptUrl: razorpay_payment_id,
         transactionDate: new Date(),
       });
 

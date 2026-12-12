@@ -1,12 +1,31 @@
 import { Server as HttpServer } from "http";
 import { Server as SocketIOServer } from "socket.io";
+import { eq } from "drizzle-orm";
+import JwtService from "../utils/jwtServices.js";
+import db from "../db/index.js";
+import supportTickets from "../db/schema/support/supportTickets.js";
+import { isAllowedOrigin } from "../middleware/security.js";
 
 let io: SocketIOServer | null = null;
+
+interface SocketAuthUser {
+  userId?: string;
+  tenantId?: string;
+  clientId?: string;
+  portal?: string;
+  isSuperAdmin?: boolean;
+}
 
 export const initSocketServer = (httpServer: HttpServer): SocketIOServer => {
   io = new SocketIOServer(httpServer, {
     cors: {
-      origin: "*",
+      origin: (origin, callback) => {
+        if (isAllowedOrigin(origin)) {
+          callback(null, true);
+        } else {
+          callback(new Error("CORS origin not allowed"), false);
+        }
+      },
       methods: ["GET", "POST"],
       credentials: true,
     },
@@ -14,12 +33,55 @@ export const initSocketServer = (httpServer: HttpServer): SocketIOServer => {
     pingInterval: 10000,
   });
 
+  // Authenticate every Socket.IO connection via JWT
+  io.use((socket, next) => {
+    try {
+      const authToken =
+        (socket.handshake.auth?.token as string | undefined) ||
+        (socket.handshake.headers?.authorization?.replace(/^Bearer\s+/i, "") as string | undefined);
+
+      if (!authToken) {
+        return next(new Error("Authentication required"));
+      }
+
+      const decoded = JwtService.verify(authToken) as SocketAuthUser;
+      socket.data.user = decoded;
+      return next();
+    } catch {
+      return next(new Error("Invalid or expired authentication token"));
+    }
+  });
+
   io.on("connection", (socket) => {
-    // Advocate or Staff Agent joins a specific ticket chat room
-    socket.on("join_ticket", (ticketId: string) => {
+    const authUser = (socket.data.user || {}) as SocketAuthUser;
+
+    // Advocate, Client, or Staff Agent joins a specific ticket chat room (authorized)
+    socket.on("join_ticket", async (ticketId: string) => {
       if (!ticketId) return;
-      const room = `ticket_${ticketId}`;
-      socket.join(room);
+      try {
+        if (authUser.portal !== "admin" && !authUser.isSuperAdmin) {
+          const ticket = await db.query.supportTickets.findFirst({
+            where: eq(supportTickets.id, ticketId),
+            columns: { id: true, tenantId: true, clientId: true },
+          });
+          if (!ticket) return;
+          if (authUser.clientId) {
+            if (ticket.clientId && String(ticket.clientId) !== String(authUser.clientId)) {
+              return;
+            }
+          } else if (authUser.tenantId) {
+            if (ticket.tenantId && String(ticket.tenantId) !== String(authUser.tenantId)) {
+              return;
+            }
+          } else {
+            return;
+          }
+        }
+        const room = `ticket_${ticketId}`;
+        socket.join(room);
+      } catch {
+        // Ignore invalid ticket UUIDs
+      }
     });
 
     // Leave ticket room

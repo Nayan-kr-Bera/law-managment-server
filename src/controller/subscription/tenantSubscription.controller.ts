@@ -444,6 +444,15 @@ const tenantSubscriptionController = {
 
       const payment = await razorpayService.getPayment(razorpay_payment_id);
 
+      const alreadyProcessed = await db.query.subscriptionPaymentHistory.findFirst({
+        where: eq(subscriptionPaymentHistory.receiptUrl, razorpay_payment_id),
+      });
+      if (alreadyProcessed) {
+        return next(
+          CustomErrorHandler.badRequest("This Razorpay payment has already been verified"),
+        );
+      }
+
       if (payment.order_id && payment.order_id !== razorpay_order_id) {
         return next(
           CustomErrorHandler.badRequest(
@@ -597,6 +606,7 @@ const tenantSubscriptionController = {
             status: "paid",
             billingCycle,
             paymentMethod: payment.method,
+            receiptUrl: razorpay_payment_id,
             transactionDate: new Date(),
             createdAt: new Date(),
           })

@@ -385,6 +385,7 @@ export class BareActService {
       totalCount = Number(sqlCount);
     }
 
+    /* [DISABLED] IndiaCode service temporarily unmounted
     // Fallback: If no acts in local DB match search or state query, query IndiaCode / e-Courts API
     // ONLY when an explicit search term or state name is provided (prevents unneeded external queries)
     const hasSearchQuery = Boolean(query.q && query.q.trim().length >= 2);
@@ -447,6 +448,7 @@ export class BareActService {
         console.error("IndiaCode live search fallback failed:", err);
       }
     }
+    */
 
     const seenActKeys = new Set<string>();
     const deduplicatedActs = acts.filter((act) => {
@@ -543,6 +545,7 @@ export class BareActService {
       },
     });
 
+    /* [DISABLED] IndiaCode service temporarily unmounted
     if (!act && !isUuid) {
       try {
         await indiaCodeService.importActWithSections(normalizedSlug, { maxSections: 20, batchSize: 5 });
@@ -579,11 +582,13 @@ export class BareActService {
         // Fallback to error below
       }
     }
+    */
 
     if (!act) {
       throw new AppError("Bare Act not found", 404);
     }
 
+    /* [DISABLED] IndiaCode service temporarily unmounted
     // Only fetch on-demand from IndiaCode if the Act currently has 0 sections in DB
     const [{ existingSectionsCount }] = await db
       .select({ existingSectionsCount: count() })
@@ -633,6 +638,7 @@ export class BareActService {
         // Continue with current record
       }
     }
+    */
 
     const unchapteredSections = await db
       .select({
@@ -672,6 +678,7 @@ export class BareActService {
   ) {
     const act = await this.resolveActId(actSlugOrId);
 
+    /* [DISABLED] IndiaCode service temporarily unmounted
     // If an act has 0 sections or fewer sections in DB than its totalSections, sync remaining outline sections
     if (!query.q && !query.chapterId) {
       const [{ currentCount }] = await db
@@ -694,6 +701,7 @@ export class BareActService {
         }
       }
     }
+    */
 
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(query.limit) || 30));
@@ -791,6 +799,10 @@ export class BareActService {
       | (typeof bareActSections.$inferSelect & { chapter?: typeof bareActChapters.$inferSelect | null })
       | undefined = section;
     if (!activeSection) {
+      throw new AppError("Bare Act Section not found", 404);
+    }
+    /* [DISABLED] IndiaCode service temporarily unmounted
+    if (!activeSection) {
       try {
         activeSection = await indiaCodeService.getOrFetchSection(act.slug, sectionSlugOrNumberOrId);
       } catch {
@@ -836,6 +848,7 @@ export class BareActService {
         console.warn(`Could not on-demand enrich section text:`, err);
       }
     }
+    */
 
     const [prevSection, nextSection] = await Promise.all([
       db
@@ -961,6 +974,7 @@ export class BareActService {
       )
     );
 
+    /* [DISABLED] IndiaCode service temporarily unmounted
     const cpcOrderMatch = lowerQ.match(/\border\s+([0-9]+|[ivxlcdm]+)\b/i);
     const isGenericInjunction = lowerQ.includes("injunction") && !cpcOrderMatch;
 
@@ -1108,6 +1122,7 @@ export class BareActService {
         console.warn("IndiaCode live provision search error:", err);
       }
     }
+    */
 
     return {
       query: searchTerm,
@@ -1965,6 +1980,7 @@ export class BareActService {
       return existingJudgments;
     }
 
+    /* [DISABLED] IndiaCode service temporarily unmounted
     try {
       const url = `https://indiacode.ecourtsindia.com/api/v1/judgments?act=${encodeURIComponent(
         act.slug
@@ -2008,6 +2024,7 @@ export class BareActService {
     } catch (err) {
       console.warn("Could not fetch enriched judgments from eCourts:", err);
     }
+    */
 
     return existingJudgments;
   }
@@ -2024,6 +2041,7 @@ export class BareActService {
         : or(eq(bareActs.slug, slugOrId), eq(bareActs.slug, normalizedSlug)),
     });
 
+    /* [DISABLED] IndiaCode service temporarily unmounted
     if (!act && !isUuid) {
       try {
         await indiaCodeService.importActWithSections(normalizedSlug, { maxSections: 15, batchSize: 5 });
@@ -2034,6 +2052,7 @@ export class BareActService {
         // Fallback to error below
       }
     }
+    */
 
     if (!act) {
       throw new AppError("Bare Act not found", 404);

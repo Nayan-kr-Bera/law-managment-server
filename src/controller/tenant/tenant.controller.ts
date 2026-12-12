@@ -101,7 +101,14 @@ const tenantController = {
 
   async getTenants(req: Request, res: Response, next: NextFunction) {
     try {
-      const tenantList = await db.select().from(tenants);
+      const tenantId = req.user?.tenantId;
+      if (!tenantId) {
+        return next(CustomErrorHandler.forbidden("Tenant context is required"));
+      }
+      const tenantList = await db
+        .select()
+        .from(tenants)
+        .where(eq(tenants.id, tenantId));
 
       return res.status(200).json({
         success: true,
@@ -139,6 +146,11 @@ const tenantController = {
   async updateTenant(req: Request, res: Response, next: NextFunction) {
     try {
       const { id } = req.params;
+      const requesterTenantId = req.user?.tenantId;
+
+      if (!requesterTenantId || String(id) !== String(requesterTenantId)) {
+        return next(CustomErrorHandler.forbidden("Access denied for this tenant"));
+      }
 
       const {
         name,
@@ -241,6 +253,11 @@ const tenantController = {
   async deleteTenant(req: Request, res: Response, next: NextFunction) {
     try {
       const { id } = req.params;
+      const requesterTenantId = req.user?.tenantId;
+
+      if (!requesterTenantId || String(id) !== String(requesterTenantId)) {
+        return next(CustomErrorHandler.forbidden("Access denied for this tenant"));
+      }
 
       const [existingTenant] = await db
         .select()

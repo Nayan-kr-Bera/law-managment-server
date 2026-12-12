@@ -175,7 +175,7 @@ const adminLeadsController = {
   async getStalledCaseLeads(req: Request, res: Response, next: NextFunction) {
     try {
       const page = Math.max(1, parseInt(req.query.page as string) || 1);
-      const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 20));
+      const limit = Math.min(500, Math.max(1, parseInt(req.query.limit as string) || 200));
       const offset = (page - 1) * limit;
 
       const opportunityType = (req.query.opportunityType as OpportunityType) || "all";
@@ -242,16 +242,7 @@ const adminLeadsController = {
           and(
             stalledCondition,
             tenantId ? eq(cases.tenantId, tenantId) : undefined,
-            minCaseValue > 0 ? sql`COALESCE(${cases.caseValue}, 750000) >= ${minCaseValue}` : undefined,
-            search
-              ? or(
-                  sql`${cases.caseNumber} ILIKE ${`%${search}%`}`,
-                  sql`${cases.title} ILIKE ${`%${search}%`}`,
-                  sql`${cases.cnrNumber} ILIKE ${`%${search}%`}`,
-                  sql`${cases.firstParty} ILIKE ${`%${search}%`}`,
-                  sql`${cases.oppositeParty} ILIKE ${`%${search}%`}`
-                )
-              : undefined
+            minCaseValue > 0 ? sql`COALESCE(${cases.caseValue}, 750000) >= ${minCaseValue}` : undefined
           )
         )
         .orderBy(desc(sql`COALESCE(${cases.caseValue}, 0)`), desc(cases.createdAt));

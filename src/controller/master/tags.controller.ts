@@ -35,19 +35,20 @@ const tagController = {
   },
   async createtag(req: Request, res: Response, next: NextFunction) {
     try {
-      const { name, color } = req.body;
+      const { color } = req.body;
+      const name = String(req.body.name ?? "").trim();
+      const tenantId = req.user.tenantId;
+      if (!name) {
+        return next(CustomErrorHandler.badRequest("tag name is required"));
+      }
       const slug = slugify(name, {
         lower: true,
         strict: true,
         trim: true,
       });
-      const tenantId = req.user.tenantId;
-      if (!name) {
-        return next(CustomErrorHandler.badRequest("tag name is required"));
-      }
 
       const existingtag = await db.query.tags.findFirst({
-        where: eq(tags.name, name),
+        where: and(eq(tags.slug, slug), eq(tags.tenantId, tenantId)),
       });
 
       if (existingtag) {
@@ -73,10 +74,14 @@ const tagController = {
     try {
       const { id } = req.params;
       const tenantId = req.user.tenantId;
-      const { name, color } = req.body;
+      const { color } = req.body;
+      const name = String(req.body.name ?? "").trim();
 
       if (!id) {
         return next(CustomErrorHandler.badRequest("tag id is required"));
+      }
+      if (!name) {
+        return next(CustomErrorHandler.badRequest("tag name is required"));
       }
 
       const tag = await db.query.tags.findFirst({
