@@ -1,5 +1,6 @@
 import nodemailer from "nodemailer";
 import { config } from "../config/index.js";
+import { resolveClientPortalUrl } from "../utils/clientConsent.js";
 import {
   buildMiLawEmailHtml,
   escapeHtml,
@@ -41,8 +42,7 @@ export const clientEmailService = async ({
   try {
     const transporter = createTransporter();
 
-    const basePortalUrl =
-      config.ORIGIN_CLIENT || "https://law-managment-clint-portal.vercel.app";
+    const basePortalUrl = resolveClientPortalUrl();
     const resolvedLoginUrl =
       (loginUrl || basePortalUrl).replace(/\/$/, "");
 
@@ -171,8 +171,7 @@ export const sendChamberLinkedClientEmail = async ({
   try {
     const transporter = createTransporter();
 
-    const basePortalUrl =
-      config.ORIGIN_CLIENT || "https://law-managment-clint-portal.vercel.app";
+    const basePortalUrl = resolveClientPortalUrl();
     const resolvedLoginUrl = (loginUrl || basePortalUrl).replace(/\/$/, "");
     const chamberDisplay = [firmName, officeName].filter(Boolean).join(" — ") || "A Law Chamber";
 
@@ -236,6 +235,114 @@ export const sendChamberLinkedClientEmail = async ({
     return { success: true };
   } catch (error) {
     console.error("Chamber linked client email send failed:", error);
+    return { success: false };
+  }
+};
+
+export interface ClientConsentRequestEmailParams {
+  clientName: string;
+  clientEmail: string;
+  firmName?: string;
+  officeName?: string;
+  invitedByName?: string;
+  consentUrl: string;
+  expiresAt: Date;
+  isExistingClient?: boolean;
+}
+
+export const sendClientConsentRequestEmail = async ({
+  clientName,
+  clientEmail,
+  firmName,
+  officeName,
+  invitedByName,
+  consentUrl,
+  expiresAt,
+  isExistingClient,
+}: ClientConsentRequestEmailParams): Promise<{ success: boolean }> => {
+  try {
+    const transporter = createTransporter();
+
+    const chamberDisplay =
+      [firmName, officeName].filter(Boolean).join(" — ") || "A Law Chamber";
+
+    const formattedExpiry = expiresAt.toLocaleString("en-IN", {
+      dateStyle: "medium",
+      timeStyle: "short",
+    });
+
+    const badgeHtml = `<span style="display:inline-block;background-color:#fffbeb;color:#b45309;font-size:11px;font-weight:700;padding:4px 12px;border-radius:20px;text-transform:uppercase;letter-spacing:0.6px;border:1px solid #fde68a;">Consent Required</span>`;
+
+    const bodyHtml = `
+      <p style="margin:0 0 12px;color:#0f172a;font-size:15px;">
+        Dear <strong>${escapeHtml(clientName)}</strong>,
+      </p>
+      <p style="margin:0 0 22px;color:#475569;font-size:14px;line-height:1.6;">
+        <strong>${escapeHtml(chamberDisplay)}</strong>${
+          invitedByName ? ` (via ${escapeHtml(invitedByName)})` : ""
+        } has requested to add you as a client on <strong>MI Law</strong>${
+          isExistingClient ? " using your existing Client Portal account" : ""
+        }. You will <strong>only</strong> be added to this firm if you explicitly approve this request.
+      </p>
+
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;margin-bottom:24px;">
+        <tr>
+          <td style="padding:16px 20px;">
+            <p style="margin:0 0 10px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.8px;color:#64748b;">
+              Request Details
+            </p>
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+              <tr>
+                <td style="padding:7px 0;color:#64748b;font-size:13px;width:130px;border-bottom:1px solid #f1f5f9;">Law Chamber</td>
+                <td style="padding:7px 0;color:#0f172a;font-size:13px;font-weight:700;border-bottom:1px solid #f1f5f9;">${escapeHtml(chamberDisplay)}</td>
+              </tr>
+              <tr>
+                <td style="padding:7px 0;color:#64748b;font-size:13px;border-bottom:1px solid #f1f5f9;">Client Email</td>
+                <td style="padding:7px 0;color:#0f172a;font-size:13px;font-weight:600;border-bottom:1px solid #f1f5f9;">${escapeHtml(clientEmail)}</td>
+              </tr>
+              <tr>
+                <td style="padding:7px 0;color:#64748b;font-size:13px;">Valid Until</td>
+                <td style="padding:7px 0;color:#b45309;font-size:13px;font-weight:600;">${escapeHtml(formattedExpiry)} (48 hours)</td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+      </table>
+
+      <div style="text-align:center;margin:28px 0;">
+        <a href="${escapeHtml(consentUrl)}" style="display:inline-block;background-color:#0f172a;color:#ffffff;text-decoration:none;padding:13px 32px;border-radius:8px;font-size:14px;font-weight:600;">
+          Review &amp; Give Consent &rarr;
+        </a>
+      </div>
+
+      <div style="background:#f8fafc;border-left:4px solid #64748b;padding:12px 16px;border-radius:6px;">
+        <p style="margin:0;color:#475569;font-size:12px;line-height:1.5;">
+          <strong>Don't want to create an account or don't recognize this firm?</strong> You can open the link and click <strong>Decline</strong>, ignore this email (expires in <strong>2 days</strong>), or report it to our support team at <a href="mailto:${escapeHtml(process.env.SUPPORT_EMAIL || "support@milaw.in")}" style="color:#0f172a;font-weight:600;text-decoration:underline;">${escapeHtml(process.env.SUPPORT_EMAIL || "support@milaw.in")}</a>. No account or firm association will be created without your approval.
+        </p>
+      </div>
+    `;
+
+    const html = buildMiLawEmailHtml({
+      documentTitle: `Consent Request from ${firmName || "Law Chamber"} — MI Law`,
+      brandSubtitle: "Client Portal & Consent Verification",
+      badgeHtml,
+      heading: "Confirm Client Association",
+      subheading: `${firmName || "A Law Chamber"} would like to add you as a client`,
+      bodyHtml,
+      footerReason: "Client Consent Verification Request (Valid for 48 Hours)",
+    });
+
+    await transporter.sendMail({
+      from: `"${config.APP_NAME || "MI Law"}" <${config.SMTP_MAIL}>`,
+      to: clientEmail,
+      subject: `Action Required: Confirm your consent to join ${firmName || "a Law Chamber"}`,
+      html,
+      attachments: getMiLawLogoAttachments(),
+    });
+
+    return { success: true };
+  } catch (error) {
+    console.error("Client consent request email send failed:", error);
     return { success: false };
   }
 };

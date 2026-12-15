@@ -1,12 +1,12 @@
 import bcrypt from "bcrypt";
-import crypto from "crypto";
-import { and, count, countDistinct, desc, eq, ilike, inArray, isNotNull, or, sql, SQL } from "drizzle-orm";
+import { and, count, countDistinct, desc, eq, gt, ilike, inArray, isNotNull, lt, or, sql, SQL } from "drizzle-orm";
 import { NextFunction, Request, Response } from "express";
 import db from "../../db/index.js";
 import {
   caseClients,
   cases,
   caseTypes,
+  clientInvitations,
   clientLedger,
   clientProfiles,
   clients,
@@ -14,15 +14,22 @@ import {
   offices,
   payments,
   tenants,
+  user as usersTable,
 } from "../../db/schema/index.js";
 import CustomErrorHandler from "../../utils/customErrorHandler.js";
-import clientEmailService, {
-  sendChamberLinkedClientEmail,
+import {
+  sendClientConsentRequestEmail,
 } from "../../services/clientEmail.service.js";
 import {
   notifyClientAddedToCase,
   notifyClientRemovedFromCase,
 } from "../../services/caseAssignmentNotification.service.js";
+import {
+  CONSENT_EXPIRY_MS,
+  ensureClientInvitationsReady,
+  generateConsentToken,
+  resolveClientPortalUrl,
+} from "../../utils/clientConsent.js";
 import {
   cleanStrOrNull,
   ensureClientProfilesReady,
@@ -34,38 +41,13 @@ import {
   updateClientSchema,
 } from "../../validators/client.validator.js";
 
-function generateRandomClientPassword(): string {
-  const upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
-  const lower = "abcdefghijkmnopqrstuvwxyz";
-  const digits = "23456789";
-  const symbols = "@#$!";
-  const all = upper + lower + digits;
-
-  const chars = [
-    upper[crypto.randomInt(0, upper.length)],
-    lower[crypto.randomInt(0, lower.length)],
-    lower[crypto.randomInt(0, lower.length)],
-    digits[crypto.randomInt(0, digits.length)],
-    digits[crypto.randomInt(0, digits.length)],
-    symbols[crypto.randomInt(0, symbols.length)],
-  ];
-
-  for (let i = 0; i < 4; i++) {
-    chars.push(all[crypto.randomInt(0, all.length)]);
-  }
-
-  for (let i = chars.length - 1; i > 0; i--) {
-    const j = crypto.randomInt(0, i + 1);
-    [chars[i], chars[j]] = [chars[j], chars[i]];
-  }
-
-  return chars.join("");
-}
-
 const clientController = {
   async lookupClientByEmail(req: Request, res: Response, next: NextFunction) {
     try {
-      await ensureClientProfilesReady();
+      await Promise.all([
+        ensureClientProfilesReady(),
+        ensureClientInvitationsReady(),
+      ]);
       const tenantId = req.user?.tenantId;
       if (!tenantId) {
         return next(CustomErrorHandler.unAuthorized());
@@ -79,14 +61,31 @@ const clientController = {
           data: {
             exists: false,
             alreadyInThisFirm: false,
+            pendingInvitation: null,
             client: null,
           },
         });
       }
 
-      const identity = await db.query.clients.findFirst({
-        where: sql`LOWER(${clients.email}) = ${rawEmail}`,
-      });
+      const now = new Date();
+      const [identity, pendingInvite] = await Promise.all([
+        db.query.clients.findFirst({
+          where: sql`LOWER(${clients.email}) = ${rawEmail}`,
+        }),
+        db.query.clientInvitations.findFirst({
+          where: and(
+            eq(clientInvitations.tenantId, tenantId),
+            sql`LOWER(${clientInvitations.email}) = ${rawEmail}`,
+            eq(clientInvitations.status, "pending"),
+            gt(clientInvitations.expiresAt, now),
+          ),
+          columns: {
+            id: true,
+            expiresAt: true,
+            createdAt: true,
+          },
+        }),
+      ]);
 
       if (!identity) {
         return res.status(200).json({
@@ -94,6 +93,7 @@ const clientController = {
           data: {
             exists: false,
             alreadyInThisFirm: false,
+            pendingInvitation: pendingInvite ?? null,
             client: null,
           },
         });
@@ -113,6 +113,7 @@ const clientController = {
         data: {
           exists: true,
           alreadyInThisFirm: Boolean(existingProfile),
+          pendingInvitation: pendingInvite ?? null,
           client: existingProfile
             ? {
               id: identity.id,
@@ -334,7 +335,10 @@ const clientController = {
   },
   async createClient(req: Request, res: Response, next: NextFunction) {
     try {
-      await ensureClientProfilesReady();
+      await Promise.all([
+        ensureClientProfilesReady(),
+        ensureClientInvitationsReady(),
+      ]);
 
       const parsed = createClientSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -367,194 +371,408 @@ const clientController = {
 
       const normalizedEmail = email;
       const resolvedOfficeId = await resolveTenantOfficeId(req, tenantId);
+      const now = new Date();
 
-      const txResult = await db.transaction(async (tx) => {
-        /**
-         * 1. GLOBAL IDENTITY (`clients`):
-         *    - Holds ONLY global Client Portal login identity (email, passwordHash, minimal firstName).
-         *    - NEVER stores tenant-specific phone/address/company/notes so zero data can leak across orgs!
-         * 2. TENANT PROFILE (`client_profiles`):
-         *    - Stores 100% of THIS chamber's client details (`tenantId`, `resolvedOfficeId`, contact & firm details)
-         *      strictly from what THIS chamber submitted — never copied from another chamber!
-         */
-        let identity = await tx.query.clients.findFirst({
-          where: sql`LOWER(${clients.email}) = ${normalizedEmail}`,
-        });
+      // 1. Check if this email is already an active client of this firm
+      const existingIdentity = await db.query.clients.findFirst({
+        where: sql`LOWER(${clients.email}) = ${normalizedEmail}`,
+      });
 
-        let isNewIdentity = false;
-        let plainPasswordToSend = "";
-
-        const safeFirstName = firstName;
-        const safeLastName = cleanStrOrNull(lastName);
-        const safeCompanyName = cleanStrOrNull(companyName);
-        const safePhone = cleanStrOrNull(phone);
-        const safeAddress = cleanStrOrNull(address);
-        const safeCity = cleanStrOrNull(city);
-        const safeState = cleanStrOrNull(state);
-        const safeCountry = cleanStrOrNull(country) || "India";
-        const safeNotes = cleanStrOrNull(notes);
-
-        if (!identity) {
-          plainPasswordToSend =
-            typeof password === "string" && password.trim().length > 0
-              ? password.trim()
-              : generateRandomClientPassword();
-
-          const passwordHash = await bcrypt.hash(plainPasswordToSend, 10);
-          const [newClient] = await tx
-            .insert(clients)
-            .values({
-              firstName: safeFirstName,
-              lastName: safeLastName,
-              email: normalizedEmail,
-              phone: safePhone,
-              companyName: safeCompanyName,
-              address: safeAddress,
-              city: safeCity,
-              state: safeState,
-              country: safeCountry,
-              passwordHash,
-              status: "active",
-              legacyProfileBackfilled: true,
-              createdBy: userId,
-            })
-            .returning();
-
-          identity = newClient;
-          isNewIdentity = true;
-        } else if (!identity.passwordHash) {
-          plainPasswordToSend =
-            typeof password === "string" && password.trim().length > 0
-              ? password.trim()
-              : generateRandomClientPassword();
-
-          const passwordHash = await bcrypt.hash(plainPasswordToSend, 10);
-          const [updatedClient] = await tx
-            .update(clients)
-            .set({ passwordHash, legacyProfileBackfilled: true })
-            .where(eq(clients.id, identity.id))
-            .returning();
-
-          identity = updatedClient;
-          isNewIdentity = true;
-        }
-
-        // Check if this tenant already has a client_profiles row for this client identity
-        const existingProfile = await tx.query.clientProfiles.findFirst({
+      if (existingIdentity) {
+        const existingProfile = await db.query.clientProfiles.findFirst({
           where: and(
-            eq(clientProfiles.identityId, identity.id),
+            eq(clientProfiles.identityId, existingIdentity.id),
             eq(clientProfiles.tenantId, tenantId),
           ),
         });
 
         if (existingProfile) {
-          return { duplicate: true as const };
+          return res.status(400).json({
+            success: false,
+            message: "This client is already registered in your chamber.",
+          });
         }
+      }
 
-        // Insert strictly THIS chamber's submitted details into client_profiles (zero cross-org copy!)
-        // Keep client_profiles.firstName & lastName IDENTICAL to global `clients` identity;
-        // store strictly THIS chamber's submitted phone/address/city/state/company/notes!
+      // 2. Mark any expired pending invitations for this email as expired
+      await db
+        .update(clientInvitations)
+        .set({ status: "expired", updatedAt: now })
+        .where(
+          and(
+            eq(clientInvitations.tenantId, tenantId),
+            sql`LOWER(${clientInvitations.email}) = ${normalizedEmail}`,
+            eq(clientInvitations.status, "pending"),
+            lt(clientInvitations.expiresAt, now),
+          ),
+        );
 
-        const [profile] = await tx
-          .insert(clientProfiles)
-          .values({
-            identityId: identity.id,
-            tenantId,
-            officeId: resolvedOfficeId,
-            firstName: safeFirstName,
-            lastName: safeLastName,
-            phone: safePhone,
-            address: safeAddress,
-            city: safeCity,
-            state: safeState,
-            country: safeCountry,
-            companyName: safeCompanyName,
-            notes: safeNotes,
-            status: "active",
-            createdBy: userId,
-          })
-          .returning();
-
-        return {
-          duplicate: false as const,
-          identity,
-          profile,
-          isNewIdentity,
-          plainPasswordToSend,
-          displayClientName: `${profile.firstName || safeFirstName} ${profile.lastName ?? ""}`.trim()
-        };
+      // 3. Prevent duplicate active pending consent requests for the same email
+      const activeInvite = await db.query.clientInvitations.findFirst({
+        where: and(
+          eq(clientInvitations.tenantId, tenantId),
+          sql`LOWER(${clientInvitations.email}) = ${normalizedEmail}`,
+          eq(clientInvitations.status, "pending"),
+          gt(clientInvitations.expiresAt, now),
+        ),
       });
 
-      if (txResult.duplicate) {
-        return res.status(400).json({
+      if (activeInvite) {
+        return res.status(409).json({
           success: false,
-          message: "This client is already registered in your chamber.",
+          message:
+            "A consent request has already been sent to this email and is waiting for client approval. You can resend it from Pending Consent.",
         });
       }
 
-      const {
-        identity,
-        profile,
-        isNewIdentity,
-        plainPasswordToSend,
-        displayClientName,
-      } = txResult;
+      const safeFirstName = firstName;
+      const safeLastName = cleanStrOrNull(lastName);
+      const safeCompanyName = cleanStrOrNull(companyName);
+      const safePhone = cleanStrOrNull(phone);
+      const safeAddress = cleanStrOrNull(address);
+      const safeCity = cleanStrOrNull(city);
+      const safeState = cleanStrOrNull(state);
+      const safeCountry = cleanStrOrNull(country) || "India";
+      const safeNotes = cleanStrOrNull(notes);
 
-      // Dispatch onboarding or chamber-linked email AFTER DB transaction commits
-      if (normalizedEmail) {
-        const [tenantRow, officeRow] = await Promise.all([
-          db.query.tenants.findFirst({ where: eq(tenants.id, tenantId) }),
-          resolvedOfficeId
-            ? db.query.offices.findFirst({ where: eq(offices.id, resolvedOfficeId) })
-            : Promise.resolve(undefined),
-        ]);
+      // Hash custom password if provided (never store plaintext)
+      const optionalPasswordHash =
+        typeof password === "string" && password.trim().length > 0
+          ? await bcrypt.hash(password.trim(), 10)
+          : null;
 
-        if (isNewIdentity && plainPasswordToSend) {
-          void clientEmailService({
-            clientName: displayClientName,
-            clientEmail: normalizedEmail,
-            password: plainPasswordToSend,
-            firmName: tenantRow?.name,
-            officeName: officeRow?.name,
-          });
-        } else if (!isNewIdentity) {
-          void sendChamberLinkedClientEmail({
-            clientName: displayClientName,
-            clientEmail: normalizedEmail,
-            firmName: tenantRow?.name,
-            officeName: officeRow?.name,
-          });
-        }
-      }
+      const { rawToken, tokenHash } = generateConsentToken();
+      const expiresAt = new Date(now.getTime() + CONSENT_EXPIRY_MS);
+
+      const [invitation] = await db
+        .insert(clientInvitations)
+        .values({
+          tenantId,
+          officeId: resolvedOfficeId,
+          invitedBy: userId,
+          email: normalizedEmail,
+          firstName: safeFirstName,
+          lastName: safeLastName,
+          phone: safePhone,
+          address: safeAddress,
+          city: safeCity,
+          state: safeState,
+          country: safeCountry,
+          companyName: safeCompanyName,
+          notes: safeNotes,
+          passwordHash: optionalPasswordHash,
+          tokenHash,
+          status: "pending",
+          expiresAt,
+        })
+        .returning();
+
+      const [tenantRow, officeRow, inviterRow] = await Promise.all([
+        db.query.tenants.findFirst({
+          where: eq(tenants.id, tenantId),
+          columns: { name: true },
+        }),
+        resolvedOfficeId
+          ? db.query.offices.findFirst({
+              where: eq(offices.id, resolvedOfficeId),
+              columns: { name: true },
+            })
+          : Promise.resolve(undefined),
+        db.query.user.findFirst({
+          where: eq(usersTable.id, userId),
+          columns: { name: true },
+        }),
+      ]);
+
+      const basePortalUrl = resolveClientPortalUrl();
+      const consentUrl = `${basePortalUrl}/consent?token=${rawToken}`;
+      const displayClientName = `${safeFirstName} ${safeLastName ?? ""}`.trim();
+      const invitedByName = inviterRow?.name?.trim() || undefined;
+
+      void sendClientConsentRequestEmail({
+        clientName: displayClientName,
+        clientEmail: normalizedEmail,
+        firmName: tenantRow?.name,
+        officeName: officeRow?.name,
+        invitedByName,
+        consentUrl,
+        expiresAt,
+        isExistingClient: Boolean(existingIdentity),
+      });
 
       return res.status(201).json({
         success: true,
-        message: isNewIdentity
-          ? "Client created and added to your firm successfully."
-          : "Existing client linked to your firm successfully. They have been notified and can log in with their existing password.",
+        message:
+          "Consent request email sent to the client (valid for 48 hours). They will be added to your firm once they approve.",
         data: {
-          id: identity.id,
-          profileId: profile.id,
-          tenantId: profile.tenantId,
-          officeId: profile.officeId,
-          email: identity.email,
-          avatar: identity.avatar,
-          firstName: profile.firstName || "Client",
-          lastName: profile.lastName ?? null,
-          phone: profile.phone ?? null,
-          address: profile.address ?? null,
-          city: profile.city ?? null,
-          state: profile.state ?? null,
-          country: profile.country ?? null,
-          companyName: profile.companyName ?? null,
-          notes: profile.notes ?? null,
-          createdBy: profile.createdBy,
-          createdAt: profile.createdAt,
-          isNewIdentity,
+          pendingConsent: true,
+          id: invitation.id,
+          invitationId: invitation.id,
+          tenantId: invitation.tenantId,
+          officeId: invitation.officeId,
+          email: invitation.email,
+          firstName: invitation.firstName,
+          lastName: invitation.lastName,
+          phone: invitation.phone,
+          address: invitation.address,
+          city: invitation.city,
+          state: invitation.state,
+          country: invitation.country,
+          companyName: invitation.companyName,
+          notes: invitation.notes,
+          status: invitation.status,
+          expiresAt: invitation.expiresAt,
+          createdAt: invitation.createdAt,
         },
       });
     } catch (err) {
       next(err);
+    }
+  },
+  async getClientInvitations(req: Request, res: Response, next: NextFunction) {
+    try {
+      await ensureClientInvitationsReady();
+      const tenantId = req.user?.tenantId;
+      if (!tenantId) {
+        return next(CustomErrorHandler.unAuthorized());
+      }
+
+      const now = new Date();
+      // Auto-mark expired pending invitations for this tenant
+      await db
+        .update(clientInvitations)
+        .set({ status: "expired", updatedAt: now })
+        .where(
+          and(
+            eq(clientInvitations.tenantId, tenantId),
+            eq(clientInvitations.status, "pending"),
+            lt(clientInvitations.expiresAt, now),
+          ),
+        );
+
+      const statusFilter = String(req.query.status ?? "").trim().toLowerCase();
+      const search = String(req.query.search ?? "").trim();
+
+      const filters: SQL[] = [eq(clientInvitations.tenantId, tenantId)];
+
+      if (
+        statusFilter &&
+        ["pending", "accepted", "declined", "expired", "cancelled"].includes(
+          statusFilter,
+        )
+      ) {
+        filters.push(eq(clientInvitations.status, statusFilter));
+      } else {
+        // By default show pending, expired, and declined (hide cancelled & already-active accepted)
+        filters.push(
+          inArray(clientInvitations.status, ["pending", "expired", "declined"]),
+        );
+      }
+
+      if (search) {
+        filters.push(
+          or(
+            ilike(clientInvitations.firstName, `%${search}%`),
+            ilike(clientInvitations.lastName, `%${search}%`),
+            ilike(clientInvitations.email, `%${search}%`),
+            ilike(clientInvitations.phone, `%${search}%`),
+            ilike(clientInvitations.companyName, `%${search}%`),
+          )!,
+        );
+      }
+
+      const rows = await db
+        .select({
+          id: clientInvitations.id,
+          tenantId: clientInvitations.tenantId,
+          officeId: clientInvitations.officeId,
+          email: clientInvitations.email,
+          firstName: clientInvitations.firstName,
+          lastName: clientInvitations.lastName,
+          phone: clientInvitations.phone,
+          companyName: clientInvitations.companyName,
+          status: clientInvitations.status,
+          expiresAt: clientInvitations.expiresAt,
+          respondedAt: clientInvitations.respondedAt,
+          createdAt: clientInvitations.createdAt,
+          updatedAt: clientInvitations.updatedAt,
+        })
+        .from(clientInvitations)
+        .where(and(...filters))
+        .orderBy(desc(clientInvitations.createdAt))
+        .limit(100);
+
+      return res.status(200).json({
+        success: true,
+        data: {
+          invitations: rows,
+        },
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+  async resendClientInvitation(req: Request, res: Response, next: NextFunction) {
+    try {
+      await Promise.all([
+        ensureClientProfilesReady(),
+        ensureClientInvitationsReady(),
+      ]);
+      const tenantId = req.user?.tenantId;
+      const userId = req.user?.userId;
+      const { id } = req.params;
+
+      if (!tenantId || !userId) {
+        return next(CustomErrorHandler.unAuthorized());
+      }
+
+      const invite = await db.query.clientInvitations.findFirst({
+        where: and(
+          eq(clientInvitations.id, id),
+          eq(clientInvitations.tenantId, tenantId),
+        ),
+      });
+
+      if (!invite) {
+        return res.status(404).json({
+          success: false,
+          message: "Client invitation not found.",
+        });
+      }
+
+      if (invite.status === "accepted") {
+        return res.status(400).json({
+          success: false,
+          message: "This client has already given consent and joined your firm.",
+        });
+      }
+
+      // Check if client was already added to this firm in the meantime
+      const existingIdentity = await db.query.clients.findFirst({
+        where: sql`LOWER(${clients.email}) = ${invite.email.toLowerCase()}`,
+      });
+      if (existingIdentity) {
+        const existingProfile = await db.query.clientProfiles.findFirst({
+          where: and(
+            eq(clientProfiles.identityId, existingIdentity.id),
+            eq(clientProfiles.tenantId, tenantId),
+          ),
+        });
+        if (existingProfile) {
+          return res.status(400).json({
+            success: false,
+            message: "This client is already registered in your chamber.",
+          });
+        }
+      }
+
+      const now = new Date();
+      const { rawToken, tokenHash } = generateConsentToken();
+      const expiresAt = new Date(now.getTime() + CONSENT_EXPIRY_MS);
+
+      const [updated] = await db
+        .update(clientInvitations)
+        .set({
+          tokenHash,
+          status: "pending",
+          expiresAt,
+          respondedAt: null,
+          updatedAt: now,
+        })
+        .where(eq(clientInvitations.id, invite.id))
+        .returning();
+
+      const [tenantRow, officeRow, inviterRow] = await Promise.all([
+        db.query.tenants.findFirst({
+          where: eq(tenants.id, tenantId),
+          columns: { name: true },
+        }),
+        invite.officeId
+          ? db.query.offices.findFirst({
+              where: eq(offices.id, invite.officeId),
+              columns: { name: true },
+            })
+          : Promise.resolve(undefined),
+        db.query.user.findFirst({
+          where: eq(usersTable.id, userId),
+          columns: { name: true },
+        }),
+      ]);
+
+      const basePortalUrl = resolveClientPortalUrl();
+      const consentUrl = `${basePortalUrl}/consent?token=${rawToken}`;
+      const displayClientName = `${invite.firstName} ${invite.lastName ?? ""}`.trim();
+      const invitedByName = inviterRow?.name?.trim() || undefined;
+
+      void sendClientConsentRequestEmail({
+        clientName: displayClientName,
+        clientEmail: invite.email,
+        firmName: tenantRow?.name,
+        officeName: officeRow?.name,
+        invitedByName,
+        consentUrl,
+        expiresAt,
+        isExistingClient: Boolean(existingIdentity),
+      });
+
+      return res.status(200).json({
+        success: true,
+        message: "Consent request email resent (valid for 48 hours).",
+        data: {
+          id: updated.id,
+          status: updated.status,
+          expiresAt: updated.expiresAt,
+        },
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+  async cancelClientInvitation(req: Request, res: Response, next: NextFunction) {
+    try {
+      await ensureClientInvitationsReady();
+      const tenantId = req.user?.tenantId;
+      const { id } = req.params;
+
+      if (!tenantId) {
+        return next(CustomErrorHandler.unAuthorized());
+      }
+
+      const invite = await db.query.clientInvitations.findFirst({
+        where: and(
+          eq(clientInvitations.id, id),
+          eq(clientInvitations.tenantId, tenantId),
+        ),
+      });
+
+      if (!invite) {
+        return res.status(404).json({
+          success: false,
+          message: "Client invitation not found.",
+        });
+      }
+
+      if (invite.status === "accepted") {
+        return res.status(400).json({
+          success: false,
+          message: "Cannot cancel an invitation that has already been accepted.",
+        });
+      }
+
+      await db
+        .update(clientInvitations)
+        .set({
+          status: "cancelled",
+          updatedAt: new Date(),
+        })
+        .where(eq(clientInvitations.id, invite.id));
+
+      return res.status(200).json({
+        success: true,
+        message: "Client consent invitation cancelled.",
+      });
+    } catch (error) {
+      next(error);
     }
   },
   async assignCasesToClient(req: Request, res: Response, next: NextFunction) {

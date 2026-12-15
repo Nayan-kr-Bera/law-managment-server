@@ -2,8 +2,12 @@ import { Router } from "express";
 import clientAuthController from "../controller/auth/clientLogin.controller.js";
 import clientForgotPasswordController from "../controller/auth/clientForgotPassword.controller.js";
 import clientPortalController from "../controller/clientPortal/clientPortal.controller.js";
+import clientConsentController from "../controller/client/clientConsent.controller.js";
 import clientAuth from "../middleware/clientAuth.js";
-import { verifyClientPortalCaseAccess } from "../middleware/tenantResourceGuard.js";
+import {
+  rateLimitClientConsent,
+  verifyClientPortalCaseAccess,
+} from "../middleware/tenantResourceGuard.js";
 import { upload } from "../middleware/upload.js";
 import caseDocumentController from "../controller/documents/documents.controller.js";
 
@@ -33,6 +37,11 @@ router.post("/auth/refresh-token", clientPortalController.refreshToken);
 router.post("/auth/forgot-password/send-otp", clientForgotPasswordController.sendOtp);
 router.post("/auth/forgot-password/verify-otp", clientForgotPasswordController.verifyOtp);
 router.post("/auth/forgot-password/reset-password", clientForgotPasswordController.resetPassword);
+
+/** Public Client Firm-Link Consent (Rate-limited, one-time 48h token) */
+router.get("/consent/:token", rateLimitClientConsent, clientConsentController.getConsentDetails);
+router.post("/consent/:token/accept", rateLimitClientConsent, clientConsentController.acceptConsent);
+router.post("/consent/:token/decline", rateLimitClientConsent, clientConsentController.declineConsent);
 
 // NOTE: self-registration is intentionally not supported.
 // Clients are always added by a law firm first (via admin panel).

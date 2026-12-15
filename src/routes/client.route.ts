@@ -12,6 +12,12 @@ router.post("/", auth, permissionGuard("client.create"), clientController.create
 
 router.get("/lookup-email", auth, permissionGuard("client.create"), rateLimitClientEmailLookup, clientController.lookupClientByEmail);
 
+router.get("/invitations", auth, permissionGuard("client.read"), clientController.getClientInvitations);
+
+router.post("/invitations/:id/resend", auth, permissionGuard("client.create"), clientController.resendClientInvitation);
+
+router.delete("/invitations/:id", auth, permissionGuard("client.delete"), clientController.cancelClientInvitation);
+
 router.get("/forform", auth, permissionGuard("client.read"), clientController.getclienForFrom);
 
 router.get("/:id", auth, permissionGuard("client.read"), clientController.getClient);

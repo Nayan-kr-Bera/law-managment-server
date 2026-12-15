@@ -176,3 +176,48 @@ export const rateLimitClientEmailLookup = (
 
   return next();
 };
+
+// Strict sliding-window rate limiter for public `/client-portal/consent/*` endpoints (15 req / 15 min per IP)
+const consentTimestampsByIp = new Map<string, number[]>();
+const CONSENT_WINDOW_MS = 15 * 60 * 1000;
+const CONSENT_MAX_REQUESTS = 15;
+
+export const rateLimitClientConsent = (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  const ip =
+    (typeof req.headers["x-forwarded-for"] === "string"
+      ? req.headers["x-forwarded-for"].split(",")[0]?.trim()
+      : undefined) ||
+    req.ip ||
+    "unknown";
+  const now = Date.now();
+  const recent = (consentTimestampsByIp.get(ip) || []).filter(
+    (ts) => now - ts < CONSENT_WINDOW_MS,
+  );
+
+  if (recent.length >= CONSENT_MAX_REQUESTS) {
+    return res.status(429).json({
+      success: false,
+      message: "Too many requests. Please wait a few minutes before trying again.",
+    });
+  }
+
+  recent.push(now);
+  consentTimestampsByIp.set(ip, recent);
+
+  if (consentTimestampsByIp.size > 5000) {
+    for (const [key, timestamps] of consentTimestampsByIp.entries()) {
+      const active = timestamps.filter((ts) => now - ts < CONSENT_WINDOW_MS);
+      if (active.length === 0) {
+        consentTimestampsByIp.delete(key);
+      } else {
+        consentTimestampsByIp.set(key, active);
+      }
+    }
+  }
+
+  return next();
+};
