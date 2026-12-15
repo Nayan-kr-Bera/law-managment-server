@@ -5,6 +5,7 @@ import clients from "../../db/schema/clients/clients.js";
 import tenants from "../../db/schema/tenants.js";
 import clientProfiles from "../../db/schema/clients/clientProfiles.js";
 import cases from "../../db/schema/caseMangment/cases.js";
+import caseAdvocates from "../../db/schema/caseMangment/caseAdvocates.js";
 import caseClients from "../../db/schema/caseMangment/caseClients.js";
 import caseNotes from "../../db/schema/caseMangment/caseNotes.js";
 import hearings from "../../db/schema/caseMangment/hearings.js";
@@ -281,16 +282,78 @@ const clientPortalController = {
         return next(CustomErrorHandler.notFound("Case record not found"));
       }
 
-      const hearingRecords = await db.query.hearings.findMany({
-        where: eq(hearings.caseId, caseId),
-      });
-
-      const notes = await db.query.caseNotes.findMany({
-        where: and(eq(caseNotes.caseId, caseId), eq(caseNotes.isPrivate, false)),
-        orderBy: [desc(caseNotes.createdAt)],
-      });
+      const [hearingRecords, notes, assignedAdvocateRows] = await Promise.all([
+        db.query.hearings.findMany({
+          where: eq(hearings.caseId, caseId),
+        }),
+        db.query.caseNotes.findMany({
+          where: and(eq(caseNotes.caseId, caseId), eq(caseNotes.isPrivate, false)),
+          orderBy: [desc(caseNotes.createdAt)],
+        }),
+        db.query.caseAdvocates.findMany({
+          where: eq(caseAdvocates.caseId, caseId),
+          with: {
+            advocate: {
+              with: {
+                user: {
+                  columns: {
+                    id: true,
+                    name: true,
+                    email: true,
+                    phone: true,
+                    avatar: true,
+                  },
+                },
+              },
+            },
+          },
+        }),
+      ]);
 
       const formattedRemarks = await formatCaseRemarks(notes);
+
+      const formattedAdvocates = assignedAdvocateRows
+        .filter((row) => Boolean(row.advocate?.user))
+        .map((row) => ({
+          id: row.advocate!.id,
+          userId: row.advocate!.user!.id,
+          name: row.advocate!.user!.name,
+          email: row.advocate!.user!.email || undefined,
+          phone: row.advocate!.user!.phone || undefined,
+          avatar: row.advocate!.user!.avatar || undefined,
+          designation: row.advocate!.designation || undefined,
+          practiceArea: row.advocate!.practiceArea || undefined,
+          barCouncil: row.advocate!.barCouncil || undefined,
+          enrollmentNo: row.advocate!.enrollmentNo || undefined,
+          isPrimary: Boolean(row.isPrimary),
+        }))
+        .sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary));
+
+      const firmDetails = caseRecord.tenant
+        ? {
+            id: caseRecord.tenant.id,
+            name: caseRecord.tenant.name,
+            logo: caseRecord.tenant.logo || undefined,
+            email: caseRecord.tenant.organisationEmail || undefined,
+            phone: caseRecord.tenant.organisationPhone || undefined,
+          }
+        : undefined;
+
+      const officeDetails = caseRecord.office
+        ? {
+            id: caseRecord.office.id,
+            name: caseRecord.office.name,
+            code: caseRecord.office.code || undefined,
+            email: caseRecord.office.email || undefined,
+            phone: caseRecord.office.phone || undefined,
+            address: caseRecord.office.address || undefined,
+            city: caseRecord.office.city || undefined,
+            state: caseRecord.office.state || undefined,
+            country: caseRecord.office.country || undefined,
+            postalCode: caseRecord.office.postalCode || undefined,
+            isHeadOffice: Boolean(caseRecord.office.isHeadOffice),
+          }
+        : undefined;
 
       const formattedCase = {
         id: caseRecord.id,
@@ -322,6 +385,9 @@ const clientPortalController = {
         officeName: caseRecord.office?.name || undefined,
         tenantId: caseRecord.tenantId || undefined,
         firmName: caseRecord.tenant?.name || undefined,
+        firm: firmDetails,
+        office: officeDetails,
+        advocates: formattedAdvocates,
       };
 
       return res.status(200).json(
@@ -330,6 +396,9 @@ const clientPortalController = {
           data: formattedCase,
           hearings: hearingRecords,
           remarks: formattedRemarks,
+          advocates: formattedAdvocates,
+          firm: firmDetails,
+          office: officeDetails,
         })
       );
     } catch (error) {
@@ -1923,7 +1992,6 @@ const clientPortalController = {
     const tenantId =
       (req.query.tenantId as string) ||
       (req.headers["x-tenant-id"] as string) ||
-      req.clientUser?.tenantId ||
       undefined;
 
     const conditions = [eq(appointments.clientId, clientId)];
