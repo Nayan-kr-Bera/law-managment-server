@@ -51,17 +51,10 @@ const judgmentAiController = {
       });
 
       const isInternal = subscription?.plan?.code === "internal";
-      const isTrial = subscription?.status === "trial" || subscription?.plan?.code === "free_trial";
-
-      const rawMonthlyLimit = subscription?.plan?.monthlyAiDrafts ?? 0;
-      const monthlyLimit = isInternal
-        ? 999999
-        : (isTrial && rawMonthlyLimit < CREDITS_PER_JUDGMENT_REPORT)
-          ? Math.max(CREDITS_PER_JUDGMENT_REPORT, rawMonthlyLimit * CREDITS_PER_JUDGMENT_REPORT)
-          : rawMonthlyLimit;
+      const monthlyLimit = isInternal ? 999999 : (subscription?.plan?.monthlyAiDrafts ?? 0);
 
       let usedThisMonth = subscription?.aiDraftsUsedThisMonth ?? 0;
-      let addonCredits = subscription?.aiDraftAddonCredits ?? 0;
+      const addonCredits = subscription?.aiDraftAddonCredits ?? 0;
 
       if (subscription?.aiDraftCycleResetDate) {
         const resetDate = new Date(subscription.aiDraftCycleResetDate);
@@ -74,13 +67,11 @@ const judgmentAiController = {
             .update(tenantSubscriptions)
             .set({
               aiDraftsUsedThisMonth: 0,
-              aiDraftAddonCredits: 0,
               aiDraftCycleResetDate: nextReset.toISOString().split("T")[0],
             })
             .where(eq(tenantSubscriptions.id, subscription.id));
 
           usedThisMonth = 0;
-          addonCredits = 0;
         }
       }
 

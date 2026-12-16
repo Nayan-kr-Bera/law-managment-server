@@ -250,7 +250,7 @@ const aiDraftController = {
       const isInternal = subscription?.plan?.code === "internal";
       const monthlyLimit = isInternal ? 999999 : (subscription?.plan?.monthlyAiDrafts ?? 0);
       let usedThisMonth = subscription?.aiDraftsUsedThisMonth ?? 0;
-      let addonCredits = subscription?.aiDraftAddonCredits ?? 0;
+      const addonCredits = subscription?.aiDraftAddonCredits ?? 0;
 
       if (subscription?.aiDraftCycleResetDate) {
         const resetDate = new Date(subscription.aiDraftCycleResetDate);
@@ -263,13 +263,11 @@ const aiDraftController = {
             .update(tenantSubscriptions)
             .set({
               aiDraftsUsedThisMonth: 0,
-              aiDraftAddonCredits: 0,
               aiDraftCycleResetDate: nextReset.toISOString().split("T")[0],
             })
             .where(eq(tenantSubscriptions.id, subscription.id));
 
           usedThisMonth = 0;
-          addonCredits = 0;
         }
       }
 

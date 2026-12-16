@@ -159,19 +159,9 @@ export const judgmentCreditGuard = async (
     }
 
     const isInternal = subscription?.plan?.code === "internal";
-    const isTrial =
-      subscription?.status === "trial" ||
-      subscription?.plan?.code === "free_trial";
-
-    const rawMonthlyLimit = subscription.plan?.monthlyAiDrafts ?? 0;
     const monthlyLimit = isInternal
       ? 999999
-      : isTrial && rawMonthlyLimit < CREDITS_PER_JUDGMENT_REPORT
-        ? Math.max(
-            CREDITS_PER_JUDGMENT_REPORT,
-            rawMonthlyLimit * CREDITS_PER_JUDGMENT_REPORT,
-          )
-        : rawMonthlyLimit;
+      : (subscription.plan?.monthlyAiDrafts ?? 0);
 
     let currentUsed = subscription.aiDraftsUsedThisMonth ?? 0;
     const addonCredits = subscription.aiDraftAddonCredits ?? 0;
