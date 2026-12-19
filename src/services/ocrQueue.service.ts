@@ -97,12 +97,14 @@ class OcrQueueService {
     const monthlyPageLimit = Math.floor(monthlyCreditLimit / OCR_CREDITS_PER_PAGE);
 
     let currentCreditsUsed = subscription?.ocrCreditsUsedThisMonth ?? ((subscription?.ocrPagesUsedThisMonth ?? 0) * OCR_CREDITS_PER_PAGE);
+    let addonCredits = subscription?.ocrAddonCredits ?? 0;
 
     if (subscription?.ocrCycleResetDate) {
       const now = new Date();
       const resetDate = new Date(subscription.ocrCycleResetDate);
       if (now > resetDate) {
         currentCreditsUsed = 0;
+        addonCredits = 0;
         const nextReset = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
         await db
           .update(tenantSubscriptions)
@@ -119,7 +121,6 @@ class OcrQueueService {
     const remainingMonthlyCredits = isInternal
       ? 9999990
       : Math.max(0, monthlyCreditLimit - currentCreditsUsed);
-    const addonCredits = subscription?.ocrAddonCredits ?? 0;
     const totalAvailableCredits = isInternal
       ? 9999990
       : remainingMonthlyCredits + addonCredits;

@@ -11,6 +11,7 @@ import {
   CREDITS_PER_JUDGMENT_REPORT,
   JUDGMENT_CREDIT_RATE_INR,
 } from "../constants/judgmentCreditPacks.js";
+import { CREDITS_PER_AI_DRAFT } from "./aiDraftGuard.js";
 
 export const MAX_FOLLOWUP_QUESTIONS_PER_SESSION = 15;
 export const MAX_FOLLOWUP_PROMPT_CHARS = 2500;
@@ -161,10 +162,10 @@ export const judgmentCreditGuard = async (
     const isInternal = subscription?.plan?.code === "internal";
     const monthlyLimit = isInternal
       ? 999999
-      : (subscription.plan?.monthlyAiDrafts ?? 0);
+      : (subscription.plan?.monthlyAiDrafts ?? 0) * CREDITS_PER_AI_DRAFT;
 
     let currentUsed = subscription.aiDraftsUsedThisMonth ?? 0;
-    const addonCredits = subscription.aiDraftAddonCredits ?? 0;
+    let addonCredits = subscription.aiDraftAddonCredits ?? 0;
 
     if (subscription.aiDraftCycleResetDate) {
       const resetDate = new Date(subscription.aiDraftCycleResetDate);
@@ -177,11 +178,13 @@ export const judgmentCreditGuard = async (
           .update(tenantSubscriptions)
           .set({
             aiDraftsUsedThisMonth: 0,
+            aiDraftAddonCredits: 0,
             aiDraftCycleResetDate: nextReset.toISOString().split("T")[0],
           })
           .where(eq(tenantSubscriptions.id, subscription.id));
 
         currentUsed = 0;
+        addonCredits = 0;
       }
     }
 

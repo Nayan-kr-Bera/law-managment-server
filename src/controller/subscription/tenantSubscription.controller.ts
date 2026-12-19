@@ -514,9 +514,24 @@ const tenantSubscriptionController = {
       const existingSubscription =
         await db.query.tenantSubscriptions.findFirst({
           where: eq(tenantSubscriptions.tenantId, String(tenantId)),
+          with: {
+            plan: true,
+          },
         });
 
       const today = new Date();
+      const todayStr = today.toISOString().split("T")[0];
+      const nextCycleReset = new Date(today);
+      nextCycleReset.setMonth(nextCycleReset.getMonth() + 1);
+      const nextCycleResetStr = nextCycleReset.toISOString().split("T")[0];
+
+      const wasTrialOrInactive =
+        !existingSubscription ||
+        existingSubscription.status !== "active" ||
+        existingSubscription.plan?.code === "free_trial" ||
+        (Boolean(existingSubscription.nextBillingDate) &&
+          String(existingSubscription.nextBillingDate) <= todayStr);
+
       const planAmount =
         billingCycle === "annual" ? plan.annualPrice : plan.monthlyPrice;
 
@@ -535,6 +550,18 @@ const tenantSubscriptionController = {
               status: "active",
               paymentMethodBrand: payment.method,
               paymentMethodLast4: payment.card?.last4 || null,
+              // Reset monthly usage and cycle top-ups when upgrading out of trial or an inactive/expired plan
+              ...(wasTrialOrInactive
+                ? {
+                    aiDraftsUsedThisMonth: 0,
+                    aiDraftAddonCredits: 0,
+                    aiDraftCycleResetDate: nextCycleResetStr,
+                    ocrCreditsUsedThisMonth: 0,
+                    ocrPagesUsedThisMonth: 0,
+                    ocrAddonCredits: 0,
+                    ocrCycleResetDate: nextCycleResetStr,
+                  }
+                : {}),
               updatedAt: new Date(),
             })
             .where(eq(tenantSubscriptions.id, existingSubscription.id))
@@ -557,11 +584,20 @@ const tenantSubscriptionController = {
                 status: "active",
                 billingCycle,
                 amount: planAmount,
-                startDate: today.toISOString().split("T")[0],
+                startDate: todayStr,
                 nextBillingDate: nextBillingDate.toISOString().split("T")[0],
                 autoRenew: true,
                 paymentMethodBrand: payment.method,
                 paymentMethodLast4: payment.card?.last4 || null,
+                // Fresh billing cycle / renewal / trial-to-paid activation:
+                // reset monthly usage and top-up credits (valid for current monthly cycle)
+                aiDraftsUsedThisMonth: 0,
+                aiDraftAddonCredits: 0,
+                aiDraftCycleResetDate: nextCycleResetStr,
+                ocrCreditsUsedThisMonth: 0,
+                ocrPagesUsedThisMonth: 0,
+                ocrAddonCredits: 0,
+                ocrCycleResetDate: nextCycleResetStr,
                 updatedAt: new Date(),
               })
               .where(eq(tenantSubscriptions.id, existingSubscription.id))
@@ -578,8 +614,13 @@ const tenantSubscriptionController = {
                 billingCycle,
                 amount: planAmount,
                 currency: plan.currency,
-                startDate: today.toISOString().split("T")[0],
+                startDate: todayStr,
                 nextBillingDate: nextBillingDate.toISOString().split("T")[0],
+                aiDraftsUsedThisMonth: 0,
+                aiDraftCycleResetDate: nextCycleResetStr,
+                ocrCreditsUsedThisMonth: 0,
+                ocrPagesUsedThisMonth: 0,
+                ocrCycleResetDate: nextCycleResetStr,
                 autoRenew: true,
                 paymentMethodBrand: payment.method,
                 paymentMethodLast4: payment.card?.last4 || null,

@@ -12,6 +12,7 @@ import {
   tenantSubscriptions,
   subscriptionPaymentHistory,
 } from "../../db/schema/index.js";
+import { CREDITS_PER_AI_DRAFT } from "../../middleware/aiDraftGuard.js";
 import CustomErrorHandler from "../../utils/customErrorHandler.js";
 import ResponseHandler from "../../utils/responseHandler.js";
 import aiDrafterService, { CasePrecedentDraftContext } from "../../services/aiDrafter.service.js";
@@ -248,9 +249,11 @@ const aiDraftController = {
       });
 
       const isInternal = subscription?.plan?.code === "internal";
-      const monthlyLimit = isInternal ? 999999 : (subscription?.plan?.monthlyAiDrafts ?? 0);
+      const monthlyLimit = isInternal
+        ? 999999
+        : (subscription?.plan?.monthlyAiDrafts ?? 0) * CREDITS_PER_AI_DRAFT;
       let usedThisMonth = subscription?.aiDraftsUsedThisMonth ?? 0;
-      const addonCredits = subscription?.aiDraftAddonCredits ?? 0;
+      let addonCredits = subscription?.aiDraftAddonCredits ?? 0;
 
       if (subscription?.aiDraftCycleResetDate) {
         const resetDate = new Date(subscription.aiDraftCycleResetDate);
@@ -263,11 +266,13 @@ const aiDraftController = {
             .update(tenantSubscriptions)
             .set({
               aiDraftsUsedThisMonth: 0,
+              aiDraftAddonCredits: 0,
               aiDraftCycleResetDate: nextReset.toISOString().split("T")[0],
             })
             .where(eq(tenantSubscriptions.id, subscription.id));
 
           usedThisMonth = 0;
+          addonCredits = 0;
         }
       }
 

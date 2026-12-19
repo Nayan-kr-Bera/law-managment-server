@@ -137,6 +137,9 @@ const adminSubscriptionController = {
       const cycle: "monthly" | "annual" = billingCycle === "annual" ? "annual" : "monthly";
       const durationDays = cycle === "annual" ? 365 : 30;
       const nextBilling = new Date(startDate.getTime() + durationDays * 24 * 60 * 60 * 1000);
+      const nextCycleReset = new Date(startDate);
+      nextCycleReset.setMonth(nextCycleReset.getMonth() + 1);
+      const nextCycleResetStr = nextCycleReset.toISOString().split("T")[0];
       const planAmount = cycle === "annual" ? String(plan.annualPrice || 0) : String(plan.monthlyPrice || 0);
 
       if (existingSub) {
@@ -150,6 +153,13 @@ const adminSubscriptionController = {
             startDate: startDate.toISOString().split("T")[0],
             nextBillingDate: nextBilling.toISOString().split("T")[0],
             pendingPlanId: null,
+            aiDraftsUsedThisMonth: 0,
+            aiDraftAddonCredits: 0,
+            aiDraftCycleResetDate: nextCycleResetStr,
+            ocrCreditsUsedThisMonth: 0,
+            ocrPagesUsedThisMonth: 0,
+            ocrAddonCredits: 0,
+            ocrCycleResetDate: nextCycleResetStr,
             updatedAt: new Date(),
           })
           .where(eq(tenantSubscriptions.id, existingSub.id));
@@ -163,6 +173,11 @@ const adminSubscriptionController = {
           currency: plan.currency || "INR",
           startDate: startDate.toISOString().split("T")[0],
           nextBillingDate: nextBilling.toISOString().split("T")[0],
+          aiDraftsUsedThisMonth: 0,
+          aiDraftCycleResetDate: nextCycleResetStr,
+          ocrCreditsUsedThisMonth: 0,
+          ocrPagesUsedThisMonth: 0,
+          ocrCycleResetDate: nextCycleResetStr,
           autoRenew: true,
         });
       }
