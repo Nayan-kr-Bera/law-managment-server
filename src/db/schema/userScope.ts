@@ -26,6 +26,7 @@ export const userScopeRelation = relations(userScopes, ({ one, many }) => ({
   user: one(users, {
     fields: [userScopes.userId],
     references: [users.id],
+    relationName: "user_scope_user",
   }),
 
   tenant: one(tenants, {

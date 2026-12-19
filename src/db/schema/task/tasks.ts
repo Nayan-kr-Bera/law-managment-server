@@ -79,6 +79,7 @@ export const taskRelation = relations(tasks, ({ one, many }) => ({
   assignee: one(users, {
     fields: [tasks.assignedTo],
     references: [users.id],
+    relationName: "task_assignee",
   }),
 
   creator: one(users, {

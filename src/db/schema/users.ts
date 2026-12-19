@@ -62,7 +62,9 @@ export default users;
 export const userRelation = relations(users, ({ many, one }) => ({
   refreshTokens: many(refreshTokens),
   otp: many(emailOtp),
-  scopes: many(userScopes),
+  scopes: many(userScopes, {
+    relationName: "user_scope_user",
+  }),
   advocate: one(advocates, {
     fields: [users.id],
     references: [advocates.userId],
